@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="uk" data-sky="dusk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#100e2c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>CCX</title>
+<link rel="stylesheet" href="/style.css?v=25c"><link rel="icon" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png"><link rel="manifest" href="/app.webmanifest">
+<script src="/clock.js" defer></script><script src="/windowing.js" defer></script>
+<script src="/content.js?v=25c" defer></script><script src="/app.js?v=25c" defer></script>
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" class="symbols"><defs>
+<symbol id="refresh" viewBox="0 0 24 24"><path d="M20 4v6h-6M20 10a8 8 0 1 0-.7 6"/></symbol>
+<symbol id="glass" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5.5 5.5"/></symbol>
+<symbol id="left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+<symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+<symbol id="star" viewBox="0 0 24 24"><path d="M12 2.8 15 9l6.7.9-4.9 4.7 1.2 6.6-6-3.2-6 3.2 1.2-6.6-4.9-4.7L9 9Z"/></symbol>
+<symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></symbol>
+<symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="oc" viewBox="0 0 20 20"><path d="M2 2h16v16H2z" fill="currentColor" stroke="none"/><path d="M7 6h6v9H7z" fill="var(--base)" stroke="none"/><path d="M7 10h6v5H7z" fill="currentColor" opacity=".5" stroke="none"/></symbol>
+<symbol id="cx" viewBox="0 0 20 20"><path d="M7 2.5h6l5 5v5l-5 5H7l-5-5v-5zM7 7.6 9.4 10 7 12.4m4.5 0h2"/></symbol>
+<symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h4l4-9 4 18 4-9h4"/></symbol>
+<symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="3"/><path d="M4 15V6a3 3 0 0 1 3-3h8"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+</defs></svg>
+<main>
+<section id="inbox" aria-label="Розмови">
+<div id="shelf">
+<header id="hero">
+<div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><div class="shoot"></div></div>
+<div class="bar">
+<svg class="brand" viewBox="0 0 62 22" aria-label="CCX" role="img"><path d="M18 1H5v3H2v14h3v3h13v-5H8V6h10zm20 0H25v3h-3v14h3v3h13v-5H28V6h10z"/><path d="M41 1h6v4h3v3h3V5h3V1h6v6h-3v3h-3v2h3v3h3v6h-6v-4h-3v-3h-3v3h-3v4h-6v-6h3v-3h3v-2h-3V7h-3Z" fill-rule="evenodd" fill="var(--accent)"/></svg>
+<span id="online" class="signal">Tailscale</span>
+<div class="grow"></div>
+<button id="reload" aria-label="Оновити"><svg><use href="#refresh"/></svg></button>
+<button class="options" aria-label="Вигляд"><svg><use href="#settings"/></svg></button>
+</div>
+<h1>Розмови <small id="total"></small></h1>
+</header>
+<div class="controls">
+<div class="searchRow"><div class="search"><svg><use href="#glass"/></svg><input type="search" id="search" placeholder="Пошук розмов і тек" aria-label="Пошук чатів" autocomplete="off" enterkeyhint="search" autocapitalize="none" spellcheck="false">
+<button id="saved" aria-label="Тільки обрані" aria-pressed="false"><svg><use href="#star"/></svg></button>
+</div>
+<button id="newChat" aria-label="Новий чат" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" d="M12 4v16M4 12h16"/></svg></button></div>
+<nav aria-label="Фільтр розмов">
+<button data-tab="all" class="on" aria-pressed="true">Усі</button>
+<button data-tab="opencode" aria-pressed="false">OpenCode</button>
+<button data-tab="codex" aria-pressed="false">Codex</button>
+<button data-tab="active" aria-pressed="false"><svg><use href="#pulse"/></svg>Активні</button>
+</nav>
+</div>
+<div id="list" role="list" aria-label="Список чатів"><div class="empty">Завантаження…</div></div>
+</div>
+</section>
+<section id="thread" hidden>
+<div class="top">
+<button id="back" aria-label="Назад"><svg><use href="#left"/></svg></button>
+<div id="portrait" class="tile"></div>
+<div class="grow info"><h2 id="title"></h2><div id="subtitle"></div></div>
+<button id="sync" aria-label="Оновити чат"><svg><use href="#refresh"/></svg></button>
+<button class="options" aria-label="Вигляд"><svg><use href="#settings"/></svg></button>
+</div>
+<div id="chatTabs"><div id="ocView" hidden aria-label="Відображення OpenCode"><button aria-pressed="true">Усі кроки</button><button aria-pressed="false">Діалог</button></div>
+<button id="showWork" aria-haspopup="dialog"><svg><use href="#pulse"/></svg>Субагенти та команди<span id="workerCount" hidden></span></button></div>
+<div id="feed" aria-label="Історія чату"><button id="older">Попередні повідомлення</button><div id="messages"></div><button id="awaiting" hidden>Текст відповіді ще не надійшов.<span>Показати кроки OpenCode →</span></button><div hidden id="thinking" aria-label="Працює"><i></i><i></i><i></i></div></div>
+<div class="bottom"><button id="latest" hidden aria-label="До останнього повідомлення"><svg><use href="#up"/></svg></button>
+<details id="queued" hidden></details><div id="status" class="signal"></div>
+<form id="send"><textarea id="draft" rows="1" maxlength="16000" placeholder="Повідомлення…" aria-label="Повідомлення"></textarea><button id="sendNow" type="submit" aria-label="Надіслати"><svg><use href="#up"/></svg></button>
+<button id="stopTurn" type="button" hidden aria-label="Зупинити виконання"><span aria-hidden="true"></span>Стоп</button></form>
+<div id="turnActions" hidden><button id="replaceTurn">Перервати й надіслати<svg><use href="#up"/></svg></button><button id="queueTurn">У чергу</button></div></div>
+</section>
+<div id="notice" role="status" hidden></div>
+</main>
+<dialog id="workPage" aria-labelledby="workTitle">
+<div class="top"><button id="leaveWork" aria-label="Повернутися в чат"><svg><use href="#left"/></svg></button>
+<div class="grow info"><h2 id="workTitle">Субагенти та команди</h2><div id="workChat"></div></div>
+<button id="refreshWork" aria-label="Оновити активність"><svg><use href="#refresh"/></svg></button></div>
+<div id="workScroll">
+<div id="workError" role="status"></div>
+<div class="workHead"><h3>Субагенти <span id="agentTotal"></span></h3><span id="agentLive"></span></div>
+<div id="agents"></div><button id="allAgents" hidden></button>
+<div class="workHead" id="commandHead"><h3>Команди</h3><span id="workFilter"></span></div>
+<div id="workFilters"><button id="allCalls">Усі</button><button id="mainCalls">Основний чат</button></div>
+<div id="commands"></div><button id="moreCalls" hidden>Раніші команди</button>
+</div></dialog>
+<dialog id="createChat" aria-labelledby="createTitle">
+<form id="createForm">
+<div class="prefHead"><h2 id="createTitle">Новий чат</h2>
+<button type="button" id="cancelCreate" aria-label="Закрити"><svg><use href="#x"/></svg></button></div>
+<label for="createKind">Асистент</label>
+<select id="createKind" aria-describedby="createHint"><option value="opencode">OpenCode</option><option value="codex">Codex</option></select>
+<small id="createHint"></small>
+<label for="createFolder">Папка на ПК</label><select id="createFolder" required></select>
+<label for="firstMessage">Перше повідомлення</label>
+<textarea id="firstMessage" maxlength="16000" rows="4" required placeholder="З чого почнемо?"></textarea>
+<div id="createError" role="alert"></div>
+<button type="submit" id="submitCreate" disabled><span id="submitLabel">Створити й надіслати</span><svg><use href="#up"/></svg></button>
+</form>
+</dialog>
+<dialog id="prefs" aria-labelledby="prefTitle">
+<div class="prefHead"><h2 id="prefTitle">Вигляд</h2><button id="close" aria-label="Закрити"><svg><use href="#x"/></svg></button></div>
+<h3>Панорама</h3>
+<div class="choices" id="themes">
+<button data-value="dusk"><span class="sample dusk"></span>Сутінки</button>
+<button data-value="frost"><span class="sample frost"></span>Сяйво</button>
+<button data-value="ember"><span class="sample ember"></span>Бурштин</button>
+</div>
+<h3>Текст у чатах</h3>
+<div class="choices" id="sizes"><button data-value="small">Aа</button><button data-value="normal">Aа</button><button data-value="large">Aа</button></div>
+<button id="motion" role="switch" aria-checked="true"><span>Анімації<small id="motionHint">Небо, переходи та індикатори</small></span><i></i></button>
+</dialog>
+</body></html>

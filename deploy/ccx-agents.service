@@ -1,0 +1,14 @@
+[Unit]
+Description=Start local agent services for CCX
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ccx agents
+WorkingDirectory=%h
+RemainAfterExit=yes
+TimeoutStartSec=120
+UMask=0077
+
+[Install]
+WantedBy=default.target

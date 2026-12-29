@@ -1,0 +1,13 @@
+/target/
+/port/
+/web/render/node_modules/
+.env*
+*.sqlite*
+*.db*
+*.log
+*.pyc
+__pycache__/
+.venv/
+*.pem
+*.key
+/config/

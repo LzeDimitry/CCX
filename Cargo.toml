@@ -1,0 +1,34 @@
+[package]
+name = "ccx"
+version = "0.1.0"
+edition = "2024"
+default-run = "ccx"
+description = "Terminal workspace for Codex and OpenCode"
+repository = "https://github.com/LzeDimitry/CCX"
+publish = false
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+chrono = "0.4"
+rusqlite = { version = "0.37", features = ["bundled"] }
+uuid = {version="1",features=["v4"]}
+reqwest = { version="0.12", default-features=false,features=["blocking","json","rustls-tls","stream"] }
+unicode-width="0.2"
+libc="0.2"
+crossterm="0.29"
+ratatui="0.29"
+rand="0.8"
+crypto_secretbox="0.1"
+axum="0.8"
+tokio={version="1",features=["full"]}
+tungstenite="0.28"
+textwrap="0.16"
+futures-util="0.3"
+sha2="0.10"
+zstd="0.13"
+socket2={version="0.6",features=["all"]}
+[dev-dependencies]
+tempfile="3"
