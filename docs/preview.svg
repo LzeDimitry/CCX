@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="360" viewBox="0 0 1120 360" role="img" aria-labelledby="title">
+<title id="title">CCX example showing two Codex profiles and three conversations</title>
+<rect width="1120" height="360" fill="#100f26"/>
+<path stroke="#393451" d="M0 65H1120M0 297H1120M305 65V297"/>
+<rect x="325" y="127" width="775" height="46" rx="8" fill="#302853"/>
+<rect x="325" y="127" width="4" height="46" fill="#83f3df"/>
+<text x="30" y="41" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="22">❯_ CCX</text>
+<text x="345" y="41" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="19">All  42</text>
+<text x="485" y="41" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="19">Codex  28</text>
+<text x="650" y="41" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="19">OpenCode  14</text>
+<text x="990" y="41" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="19">/ Search</text>
+<text x="30" y="104" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="16">LIMITS LEFT</text>
+<text x="345" y="104" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="16">STATUS</text>
+<text x="525" y="104" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="16">CONVERSATION</text>
+<text x="950" y="104" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="16">SOURCE</text>
+<text x="30" y="137" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="19">★ studio</text>
+<text x="30" y="161" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="16">5h</text>
+<text x="221" y="161" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="16">80%</text>
+<rect x="68" y="150" width="11" height="11" fill="#83f3df"/>
+<rect x="82" y="150" width="11" height="11" fill="#83f3df"/>
+<rect x="96" y="150" width="11" height="11" fill="#83f3df"/>
+<rect x="110" y="150" width="11" height="11" fill="#83f3df"/>
+<rect x="124" y="150" width="11" height="11" fill="#83f3df"/>
+<rect x="138" y="150" width="11" height="11" fill="#83f3df"/>
+<rect x="152" y="150" width="11" height="11" fill="#83f3df"/>
+<rect x="166" y="150" width="11" height="11" fill="#83f3df"/>
+<rect x="180" y="150" width="11" height="11" fill="#36324f"/>
+<rect x="194" y="150" width="11" height="11" fill="#36324f"/>
+<text x="30" y="184" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="16">7d</text>
+<text x="221" y="184" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="16">60%</text>
+<rect x="68" y="173" width="11" height="11" fill="#83f3df"/>
+<rect x="82" y="173" width="11" height="11" fill="#83f3df"/>
+<rect x="96" y="173" width="11" height="11" fill="#83f3df"/>
+<rect x="110" y="173" width="11" height="11" fill="#83f3df"/>
+<rect x="124" y="173" width="11" height="11" fill="#83f3df"/>
+<rect x="138" y="173" width="11" height="11" fill="#83f3df"/>
+<rect x="152" y="173" width="11" height="11" fill="#36324f"/>
+<rect x="166" y="173" width="11" height="11" fill="#36324f"/>
+<rect x="180" y="173" width="11" height="11" fill="#36324f"/>
+<rect x="194" y="173" width="11" height="11" fill="#36324f"/>
+<text x="30" y="224" fill="#ff95c8" font-family="DejaVu Sans Mono,monospace" font-size="19">▲ lab</text>
+<text x="30" y="248" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="16">5h</text>
+<text x="221" y="248" fill="#ff95c8" font-family="DejaVu Sans Mono,monospace" font-size="16">30%</text>
+<rect x="68" y="237" width="11" height="11" fill="#ff95c8"/>
+<rect x="82" y="237" width="11" height="11" fill="#ff95c8"/>
+<rect x="96" y="237" width="11" height="11" fill="#ff95c8"/>
+<rect x="110" y="237" width="11" height="11" fill="#36324f"/>
+<rect x="124" y="237" width="11" height="11" fill="#36324f"/>
+<rect x="138" y="237" width="11" height="11" fill="#36324f"/>
+<rect x="152" y="237" width="11" height="11" fill="#36324f"/>
+<rect x="166" y="237" width="11" height="11" fill="#36324f"/>
+<rect x="180" y="237" width="11" height="11" fill="#36324f"/>
+<rect x="194" y="237" width="11" height="11" fill="#36324f"/>
+<text x="30" y="271" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="16">7d</text>
+<text x="221" y="271" fill="#ff95c8" font-family="DejaVu Sans Mono,monospace" font-size="16">90%</text>
+<rect x="68" y="260" width="11" height="11" fill="#ff95c8"/>
+<rect x="82" y="260" width="11" height="11" fill="#ff95c8"/>
+<rect x="96" y="260" width="11" height="11" fill="#ff95c8"/>
+<rect x="110" y="260" width="11" height="11" fill="#ff95c8"/>
+<rect x="124" y="260" width="11" height="11" fill="#ff95c8"/>
+<rect x="138" y="260" width="11" height="11" fill="#ff95c8"/>
+<rect x="152" y="260" width="11" height="11" fill="#ff95c8"/>
+<rect x="166" y="260" width="11" height="11" fill="#ff95c8"/>
+<rect x="180" y="260" width="11" height="11" fill="#ff95c8"/>
+<rect x="194" y="260" width="11" height="11" fill="#36324f"/>
+<text x="345" y="157" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="19">▶ Running</text>
+<text x="525" y="157" fill="#edeaff" font-family="DejaVu Sans Mono,monospace" font-size="19">Build the night theme</text>
+<text x="950" y="157" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="19">★ Codex</text>
+<text x="345" y="209" fill="#ff95c8" font-family="DejaVu Sans Mono,monospace" font-size="19">◇ Open</text>
+<text x="525" y="209" fill="#edeaff" font-family="DejaVu Sans Mono,monospace" font-size="19">Review keyboard shortcuts</text>
+<text x="950" y="209" fill="#ff95c8" font-family="DejaVu Sans Mono,monospace" font-size="19">▲ Codex</text>
+<text x="345" y="261" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="19">· Saved</text>
+<text x="525" y="261" fill="#edeaff" font-family="DejaVu Sans Mono,monospace" font-size="19">Draft release notes</text>
+<text x="950" y="261" fill="#adaacb" font-family="DejaVu Sans Mono,monospace" font-size="19">OpenCode</text>
+<text x="30" y="335" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="19">Enter</text>
+<text x="102" y="335" fill="#edeaff" font-family="DejaVu Sans Mono,monospace" font-size="19">Resume</text>
+<text x="265" y="335" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="19">Space</text>
+<text x="337" y="335" fill="#edeaff" font-family="DejaVu Sans Mono,monospace" font-size="19">Map</text>
+<text x="480" y="335" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="19">P</text>
+<text x="504" y="335" fill="#edeaff" font-family="DejaVu Sans Mono,monospace" font-size="19">Limits</text>
+<text x="680" y="335" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="19">W</text>
+<text x="704" y="335" fill="#edeaff" font-family="DejaVu Sans Mono,monospace" font-size="19">Agents</text>
+<text x="915" y="335" fill="#83f3df" font-family="DejaVu Sans Mono,monospace" font-size="19">?</text>
+<text x="939" y="335" fill="#edeaff" font-family="DejaVu Sans Mono,monospace" font-size="19">Help</text>
+</svg>

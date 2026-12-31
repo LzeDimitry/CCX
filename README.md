@@ -1,39 +1,26 @@
 <div align="center">
 
-![CCX — термінальний центр для Codex і OpenCode](docs/orbit.svg)
+![CCX — Codex and OpenCode terminal workspace](docs/orbit.svg)
 
-**Усі розмови в одному терміналі. Кожен профіль зі своїми лімітами.**
+**Find a conversation, check your limits, and pick up where you left off.**
 
 [![Rust CI](https://github.com/LzeDimitry/CCX/actions/workflows/check.yml/badge.svg)](https://github.com/LzeDimitry/CCX/actions/workflows/check.yml)
-![Linux](https://img.shields.io/badge/Linux-TrueColor-131027?labelColor=271947&color=6be9fa)
-![Rust](https://img.shields.io/badge/Rust-2024-ff72bc?labelColor=271947)
+![Linux](https://img.shields.io/badge/Linux-TrueColor-83f3df?labelColor=302853)
+![Rust](https://img.shields.io/badge/Rust-2024-ff95c8?labelColor=302853)
 
-[Встановити](#install)　·　[Посібник](docs/MANUAL.md)　·　[Профілі](docs/MANUAL.md#profiles)　·　[Віддалений доступ через телефон](docs/MANUAL.md#phone)
+[Install](#install)　·　[Keyboard shortcuts](#keyboard-shortcuts)　·　[Profiles](#profiles)　·　[Mobile access](docs/MANUAL.md#phone)　·　[Manual (Ukrainian)](docs/MANUAL.md)
 
 </div>
 
-## Знайди чат. Продовжуй роботу.
+CCX brings your local Codex and OpenCode conversations into one searchable list. See which agents are working, check the model and project directory, then press <kbd>Enter</kbd> to resume a chat.
 
-CCX збирає локальні розмови Codex і OpenCode в одному списку. Видно, хто зараз відповідає, у якій теці й на якій моделі. Натисни **Enter**, щоб повернутися до розмови.
+![Terminal preview showing usage limits by profile alongside running, open and saved conversations](docs/preview.svg)
 
-```text
-  ╱ CODEX       ЗАЛИШОК       Усі  42    Codex  28    OpenCode  14
+<sub>Illustration with sample data. Each Codex profile has its own color and symbol.</sub>
 
-  ★ studio                    СТАН         РОЗМОВА                   ДЖЕРЕЛО
-  5 год  ████████░░  80%      ▶ Працює     Зібрати нічну тему        ★ Codex
-  7 днів ██████░░░░  60%      ◇ Відкрито   Перевірити навігацію      ▲ Codex
-                              · Збережено  Нотатки до релізу         OpenCode
-  ▲ lab
-  5 год  ███░░░░░░░  30%      Enter відкрити    / пошук    P ліміти
-  7 днів █████████░  90%      Пробіл карта      W агенти   ? довідка
-```
+## Install
 
-<sub>Схема інтерфейсу з вигаданими даними. У терміналі кожен профіль має власний колір і знак.</sub>
-
-<a id="install"></a>
-## Встановлення на Linux
-
-У звичайному терміналі з Git і Bash виконай
+On Linux, open a terminal with Git and Bash and run
 
 ```bash
 git clone https://github.com/LzeDimitry/CCX.git
@@ -41,37 +28,37 @@ cd CCX
 bash install.sh
 ```
 
-На Debian, Ubuntu, Arch і Fedora скрипт запропонує встановити відсутні залежності, Kitty та інструменти сховища ключів. Можеш вибрати Codex, OpenCode або обидва CLI.
+On Debian, Ubuntu, Arch and Fedora, the installer offers to install missing dependencies, Kitty and keyring tools. Choose Codex, OpenCode or both.
 
-Після встановлення відкрий CCX
+Launch CCX with
 
 ```bash
 ~/.local/bin/ccx
 ```
 
-Для роботи з чатами авторизуй [Codex](https://github.com/openai/codex) або [OpenCode](https://opencode.ai/) на цьому ПК. Вхід у провайдерів залишається під твоїм контролем.
+Sign in to [Codex](https://github.com/openai/codex) or [OpenCode](https://opencode.ai/) on this machine to work with your chats.
 
-## Перші п’ять хвилин
+## Keyboard shortcuts
 
-| Куди | Що спробувати |
+Press <kbd>Space</kbd> to open the map, <kbd>Esc</kbd> to go back or <kbd>?</kbd> for help.
+
+| On the map | Try it |
 | :--- | :--- |
-| **01　Розмови** | Натисни `/`, введи частину назви, вибери чат стрілками й натисни `Enter`. |
-| **02　Планер** | На карті вибери `2`. Натисни `N`, запиши наступний крок, вистав пріоритет через `P`. |
-| **03　Асистент** | На карті вибери `3`. У локальних звітах запитай «Перевір останні 10 неактивних агентів». |
-| **04　Сцени** | На карті вибери `4`. Переглянь Сакуру чи Пульсар, натисни `F` для повного екрана. |
-| **05　Пульт** | На карті вибери `5`. Стрілками зміни вигляд сцени й карти окремо. |
+| <kbd>1</kbd> Conversations | Press <kbd>/</kbd> to search by title. Select a chat with the arrow keys and press <kbd>Enter</kbd>. |
+| <kbd>2</kbd> Planner | Press <kbd>N</kbd> to add a task and <kbd>P</kbd> to set its priority. |
+| <kbd>3</kbd> Assistant | Open local reports to review recent inactive agents. |
+| <kbd>4</kbd> Scenes | Explore Sakura or Pulsar. Press <kbd>F</kbd> for full screen. |
+| <kbd>5</kbd> Controls | Use the arrow keys to customize the scene and map independently. |
 
-**Пробіл** відкриває карту · **Esc** повертає назад · **?** показує довідку
+## Profiles
 
-## ★ Один проєкт, кілька профілів
+Track limits for up to **eight Codex profiles** and work across accounts in parallel.
 
-CCX підтримує до **8 профілів Codex**. Можна паралельно працювати у двох акаунтах і бачити залишок лімітів кожного.
-
-Коли потрібно змінити профіль, дочекайся відповіді, вибери інший акаунт через `C` і натисни `X` на потрібному чаті. CCX створить копію текстового контексту. Оригінал збережеться. Довга історія може бути скорочена.
+To continue a conversation under another profile, wait for the current reply to finish. Choose the destination account with <kbd>C</kbd>, then press <kbd>X</kbd> on the chat. CCX copies the text context and keeps the original conversation intact. Long histories may be shortened.
 
 > [!IMPORTANT]
-> Перед копіюванням перевір, чи можна передавати текст у вибраний профіль. Онлайн-асистент надсилає дані провайдеру. Для локального аналізу вибери **Звіти**.
+> Check that the destination profile is allowed to receive the conversation text. The online assistant sends data to its provider. Choose **Reports** for local analysis.
 
 ---
 
-[Посібник з налаштування](docs/MANUAL.md)　/　[Усунення проблем](docs/MANUAL.md#help)　/　[Повідомити про помилку](https://github.com/LzeDimitry/CCX/issues)
+[Setup guide (Ukrainian)](docs/MANUAL.md)　·　[Troubleshooting (Ukrainian)](docs/MANUAL.md#help)　·　[Report an issue](https://github.com/LzeDimitry/CCX/issues)
