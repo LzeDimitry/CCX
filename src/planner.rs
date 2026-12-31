@@ -1,12 +1,13 @@
 //! In-terminal planner: today list, ideas, later, done, memory and the assistant chat.
 
+mod orbit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, Local, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -20,7 +21,8 @@ use crate::assistant;
 use crate::catalog::Chat;
 use crate::vault::Vault;
 
-const SUMMARY: &str = "Що в роботі, що зроблено і який наступний крок?";
+const SUMMARY: &str =
+    "Що в нас на сьогодні? Покажи план, активних агентів, результати за день і наступний крок.";
 const SECTIONS: [&str; 5] = ["Сьогодні", "Ідеї", "Пізніше", "Готово", "Пам’ять"];
 const STATUS: [&str; 3] = ["Заплановано", "У роботі", "Виконано"];
 const SYMBOL: [&str; 3] = ["□", "◐", "✓"];
@@ -52,15 +54,12 @@ const LABELS: [&str; 17] = [
 ];
 
 // Palette: violet and pink on a deep navy background.
-const BG: Color = Color::Rgb(10, 13, 34);
-const BG_HEADER: Color = Color::Rgb(17, 21, 54);
+const BG: Color = Color::Rgb(4, 2, 8);
 const BG_FIELD: Color = Color::Rgb(27, 25, 66);
-const BG_SELECT: Color = Color::Rgb(50, 40, 96);
 const VIOLET: Color = Color::Rgb(167, 139, 250);
 const PINK: Color = Color::Rgb(244, 114, 182);
 const TEXT: Color = Color::Rgb(232, 230, 247);
 const MUTED: Color = Color::Rgb(148, 143, 178);
-const DONE: Color = Color::Rgb(134, 239, 172);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -162,6 +161,10 @@ struct Pending {
 
 /// State and rendering for the planner and assistant screens.
 pub struct Planner {
+    sun_target: f64,
+    sun_start: f64,
+    sun_time: f64,
+    last_frame: f64,
     vault: Vault,
     stamp: Option<SystemTime>,
     data: Value,
@@ -200,8 +203,16 @@ impl Drop for Planner {
 
 impl Planner {
     pub fn new() -> Self {
+        Self::with_vault(Vault::new())
+    }
+
+    pub(crate) fn with_vault(vault: Vault) -> Self {
         let mut planner = Self {
-            vault: Vault::new(),
+            sun_target: 0.,
+            sun_start: 0.,
+            sun_time: 0.,
+            last_frame: 0.,
+            vault,
             stamp: None,
             data: json!({"items": [], "history": []}),
             error: String::new(),
@@ -320,13 +331,27 @@ impl Planner {
                 self.chats = rows.to_vec();
                 self.open('b', selected);
             }
-            "TAB" | "LEFT" | "RIGHT" => {
-                self.page = if name == "LEFT" {
-                    (self.page + SECTIONS.len() - 1) % SECTIONS.len()
-                } else {
-                    (self.page + 1) % SECTIONS.len()
-                };
+            "TAB" => {
+                self.page = (self.page + 1) % SECTIONS.len();
                 self.index = 0;
+            }
+            "LEFT" | "RIGHT" => {
+                if self.page == 0 {
+                    let len = self.section(0).len().max(1);
+                    let pos = self.index % len;
+                    self.index = if name == "LEFT" {
+                        (pos + len - 1) % len
+                    } else {
+                        (pos + 1) % len
+                    };
+                } else {
+                    self.page = if name == "LEFT" {
+                        (self.page + SECTIONS.len() - 1) % SECTIONS.len()
+                    } else {
+                        (self.page + 1) % SECTIONS.len()
+                    };
+                    self.index = 0;
+                }
             }
             "UP" | "DOWN" => {
                 let len = self.section(self.page).len();
@@ -354,6 +379,10 @@ impl Planner {
             _ => {
                 if let Some(row) = row {
                     match name.as_str() {
+                        "ENTER" if matches!(self.page, 0 | 3) => {
+                            self.change_item(&row, "toggle_done")
+                        }
+                        "x" if self.page != 4 => self.change_item(&row, " "),
                         "ENTER" | "e" => {
                             let target = item_section(&row);
                             self.begin(target, Some(&row), selected);
@@ -442,32 +471,6 @@ impl Planner {
                 };
             }
             Poll::Empty => {}
-        }
-    }
-
-    pub fn draw(&mut self, f: &mut Frame<'_>, t: f64) {
-        let area = f.area();
-        if area.width == 0 || area.height == 0 {
-            return;
-        }
-        let buf = f.buffer_mut();
-        let left = area.left() as i32;
-        let top = area.top() as i32;
-        let width = area.width as i32;
-        let height = area.height as i32;
-        clear_rect(
-            buf,
-            area,
-            left,
-            top,
-            width,
-            height,
-            Style::default().fg(TEXT).bg(BG),
-        );
-        match self.mode {
-            Some(Mode::Chat) => self.draw_chat(buf, area, t),
-            Some(Mode::Plan) | Some(Mode::Quick) => self.draw_plan(buf, area),
-            None => {}
         }
     }
 
@@ -641,6 +644,11 @@ impl Planner {
                 return;
             };
             match act {
+                "toggle_done" => {
+                    let state = if item_state(item) == 2 { 0 } else { 2 };
+                    set_field(item, "state", json!(state));
+                    set_field(item, "at", json!(now_epoch()));
+                }
                 "p" => {
                     let priority = item_priority(item);
                     set_field(item, "priority", Value::Bool(!priority));
@@ -827,7 +835,14 @@ impl Planner {
         }
         match key {
             Key::CtrlK => self.confirm = Some(Confirm::History),
-            Key::Tab => {
+            Key::Left if self.question.is_empty() => {
+                self.context = match self.context {
+                    Context::Agent => Context::Reports,
+                    Context::Reports => Context::MessageOnly,
+                    Context::MessageOnly => Context::Agent,
+                };
+            }
+            Key::Tab | Key::Right if key == Key::Tab || self.question.is_empty() => {
                 self.context = match self.context {
                     Context::Agent => Context::MessageOnly,
                     Context::MessageOnly => Context::Reports,
@@ -969,250 +984,6 @@ impl Planner {
         }
     }
 
-    fn draw_plan(&mut self, buf: &mut Buffer, area: Rect) {
-        let w = area.width as i32;
-        let h = area.height as i32;
-        let left = area.left() as i32;
-        let top = area.top() as i32;
-        let _ = self.current();
-        let rows = self.section(self.page);
-        let row = rows.get(self.index).cloned();
-
-        // Heading
-        clear_rect(
-            buf,
-            area,
-            left,
-            top,
-            w,
-            1,
-            Style::default().fg(TEXT).bg(BG_HEADER),
-        );
-        cell_put(buf, area, left + 1, top, "╱╱ ccx", bold(PINK));
-        cell_put(buf, area, left + 10, top, "ПЛАНЕР", bold(TEXT));
-        let info = format!("Локально   ·   {}", Local::now().format("%d.%m"));
-        let info_width = display_width(&info) as i32;
-        cell_put(buf, area, left + w - info_width - 2, top, &info, fg(VIOLET));
-        if h >= 2 {
-            let line = "─".repeat((w - 2).max(0) as usize);
-            cell_put(buf, area, left + 1, top + 1, &line, fg(VIOLET));
-        }
-
-        // Tabs
-        if h >= 3 {
-            let mut x = left + 2;
-            for (i, label) in SECTIONS.iter().enumerate() {
-                let text = format!("{} {}", label, self.section(i).len());
-                let active = self.page == i;
-                cell_put(
-                    buf,
-                    area,
-                    x,
-                    top + 2,
-                    &text,
-                    if active { bold(PINK) } else { fg(MUTED) },
-                );
-                if active && h >= 4 {
-                    let bar = "━".repeat(display_width(&text));
-                    cell_put(buf, area, x, top + 3, &bar, fg(PINK));
-                }
-                x += display_width(&text) as i32 + if w >= 86 { 4 } else { 2 };
-            }
-        }
-
-        let total = (h - 8).max(0) as usize;
-        if rows.is_empty() && total > 0 {
-            let (title, tip) = match self.page {
-                0 => ("День вільний", "N   Додати першу справу"),
-                1 => ("Тут збиратимуться ідеї", "I   Записати ідею"),
-                2 => ("Відкладених справ немає", "N   Записати на потім"),
-                3 => (
-                    "Тут будуть завершені справи",
-                    "Space   Змінити стан у «Сьогодні»",
-                ),
-                _ => (
-                    "На чому зупинились?",
-                    "K   Прив’язати нотатку до вибраного чату",
-                ),
-            };
-            let y = top + 4 + (total / 3) as i32;
-            cell_put(buf, area, left + 3, y, title, bold(TEXT));
-            cell_put(buf, area, left + 3, y + 1, tip, fg(VIOLET));
-        }
-
-        let width = if w >= 100 {
-            ((w as f64) * 0.57).round() as i32
-        } else {
-            w
-        };
-        let first = if rows.len() > total && total > 0 {
-            let lower = self.index as i32 - (total as i32) / 2;
-            lower.max(0).min((rows.len() - total) as i32) as usize
-        } else {
-            0
-        };
-        let show = total.min(rows.len().saturating_sub(first));
-        for j in 0..show {
-            let y = top + 4 + j as i32;
-            let index = first + j;
-            let active = index == self.index;
-            if active {
-                clear_rect(
-                    buf,
-                    area,
-                    left + 1,
-                    y,
-                    (width - 2).max(0),
-                    1,
-                    Style::default().fg(TEXT).bg(BG_SELECT),
-                );
-                cell_put(buf, area, left + 1, y, "❯", bold(PINK));
-            }
-            let item = &rows[index];
-            let state = item_state(item);
-            let symbol = match self.page {
-                1 => "◇",
-                4 => "↳",
-                _ => SYMBOL[state.clamp(0, 2) as usize],
-            };
-            cell_put(buf, area, left + 3, y, symbol, fg(state_color(state)));
-            if item_priority(item) {
-                cell_put(buf, area, left + 5, y, "◆", bold(PINK));
-            }
-            let text = fit(item_text(item), width - 16);
-            cell_put(
-                buf,
-                area,
-                left + 7,
-                y,
-                &text,
-                if active {
-                    bold(TEXT)
-                } else {
-                    fg(state_color(state))
-                },
-            );
-            let date = fmt_ts(item_at(item), "%d.%m");
-            cell_put(buf, area, left + width - 7, y, &date, fg(MUTED));
-        }
-
-        // Detail pane
-        if width < w {
-            let x = left + width + 3;
-            let side = w - width - 5;
-            if side > 0 {
-                let body = row
-                    .as_ref()
-                    .map(|item| wrap(item_text(item), side.max(1) as usize))
-                    .unwrap_or_default();
-                let link = row.as_ref().and_then(link_title);
-                let detail = if row.is_some() {
-                    (body.len() as i32 + 2 + i32::from(link.is_some()))
-                        .min((total as i32 / 2).max(3))
-                } else {
-                    0
-                };
-                let art = (total as i32 - detail).max(0);
-                if let Some(item) = row.as_ref() {
-                    let y = top + 4 + art;
-                    let state = item_state(item);
-                    let status = if self.page == 0 || self.page == 3 {
-                        STATUS
-                            .get(state.clamp(0, 2) as usize)
-                            .copied()
-                            .unwrap_or("")
-                    } else {
-                        SECTIONS.get(self.page).copied().unwrap_or("")
-                    };
-                    cell_put(buf, area, x, y, status, bold(VIOLET));
-                    let stamp = fmt_ts(item_at(item), "%d.%m  %H:%M");
-                    cell_put(buf, area, left + w - 14, y, &stamp, fg(MUTED));
-                    let lines = (detail - 1 - i32::from(link.is_some())).max(0) as usize;
-                    for (j, line) in body.iter().take(lines).enumerate() {
-                        cell_put(buf, area, x, y + 1 + j as i32, line, fg(TEXT));
-                    }
-                    if let Some(title) = link {
-                        let text = fit(&format!("↳ {}", title), side);
-                        cell_put(buf, area, x, top + h - 5, &text, fg(VIOLET));
-                    }
-                }
-            }
-        }
-
-        // Info line and footer
-        let info = if !self.error.is_empty() {
-            self.error.clone()
-        } else if !self.notice.is_empty() {
-            self.notice.clone()
-        } else if let Some(title) = row.as_ref().and_then(link_title) {
-            format!("↳  {}", title)
-        } else {
-            match self.page {
-                0 => "□  План   →   ◐  У роботі   →   ✓  Готово".to_string(),
-                1 => "Space  →  Сьогодні".to_string(),
-                2 => "Space  →  Сьогодні".to_string(),
-                3 => "Space  →  Повернути на сьогодні".to_string(),
-                _ => "K   Нотатка до вибраного чату".to_string(),
-            }
-        };
-        cell_put(
-            buf,
-            area,
-            left + 2,
-            top + h - 4,
-            &fit(&info, (w - 18).max(0)),
-            if !self.error.is_empty() {
-                fg(PINK)
-            } else {
-                fg(VIOLET)
-            },
-        );
-        if !rows.is_empty() {
-            let counter = format!("{:5} / {}", self.index + 1, rows.len());
-            cell_put(buf, area, left + w - 14, top + h - 4, &counter, fg(MUTED));
-        }
-        if h >= 3 {
-            let line = "─".repeat((w - 2).max(0) as usize);
-            cell_put(buf, area, left + 1, top + h - 3, &line, fg(VIOLET));
-        }
-
-        if self.form.is_some() {
-            self.draw_form(buf, area);
-            return;
-        }
-        if let Some(Confirm::Delete(id)) = &self.confirm {
-            let text = self
-                .items()
-                .iter()
-                .find(|item| item_id(item) == id.as_str())
-                .map(item_text)
-                .unwrap_or("");
-            let prompt = format!("Видалити  ·  {}", text);
-            cell_put(
-                buf,
-                area,
-                left + 2,
-                top + h - 2,
-                &fit(&prompt, (w - 4).max(0)),
-                bold(TEXT),
-            );
-            draw_keys(buf, area, left + 2, top + h - 1, "Y видалити|Esc скасувати");
-            return;
-        }
-        let mut first_keys = "N додати|E змінити|P пріоритет|D видалити".to_string();
-        if self.page != 4 {
-            first_keys.push_str("|Space стан|M перенести");
-        }
-        draw_keys(buf, area, left + 2, top + h - 2, &first_keys);
-        draw_keys(
-            buf,
-            area,
-            left + 2,
-            top + h - 1,
-            "←→ вкладки|↑↓ вибір|I ідея|K пам’ять|B асистент|Esc назад",
-        );
-    }
-
     fn draw_form(&mut self, buf: &mut Buffer, area: Rect) {
         let Some(form) = self.form.clone() else {
             return;
@@ -1265,345 +1036,6 @@ impl Planner {
                 cell_put(buf, area, left + w - 10, y0 + 2, &counter, fg(MUTED));
             }
         }
-    }
-
-    fn draw_chat(&mut self, buf: &mut Buffer, area: Rect, t: f64) {
-        let w = area.width as i32;
-        let h = area.height as i32;
-        let left = area.left() as i32;
-        let top = area.top() as i32;
-
-        clear_rect(
-            buf,
-            area,
-            left,
-            top,
-            w,
-            1,
-            Style::default().fg(TEXT).bg(BG_HEADER),
-        );
-        cell_put(buf, area, left + 1, top, "╱╱ ccx", bold(PINK));
-        cell_put(buf, area, left + 10, top, "АСИСТЕНТ", bold(TEXT));
-        let info = "DeepSeek V4.1 Flash   ·   OpenCode Go";
-        let info_width = display_width(info) as i32;
-        cell_put(buf, area, left + w - info_width - 2, top, info, fg(VIOLET));
-        if h >= 2 {
-            let line = "─".repeat((w - 2).max(0) as usize);
-            cell_put(buf, area, left + 1, top + 1, &line, fg(VIOLET));
-        }
-
-        let mut relative_x = 2;
-        if w >= 104 && h >= 19 {
-            relative_x = ((w as f64) * 0.35).round() as i32 + 2;
-            let separator = left + relative_x - 2;
-            for y in top + 3..top + h - 1 {
-                cell_put(buf, area, separator, y, "│", fg(VIOLET));
-            }
-            self.draw_digest(buf, area, separator);
-        }
-        let x = left + relative_x;
-        let width = w - relative_x - 2;
-        if width <= 0 {
-            return;
-        }
-        let measure = width.clamp(1, 58) as usize;
-
-        let history = self.history().to_vec();
-        let mut lines: Vec<(String, LineStyle)> = Vec::new();
-        let mut answer_start: Option<usize> = None;
-        for item in &history {
-            let at = item.get("at").map(value_f64).unwrap_or(0.0);
-            let question = item.get("q").and_then(Value::as_str).unwrap_or("");
-            let answer = item.get("a").and_then(Value::as_str).unwrap_or("");
-            let local = item.get("local").and_then(Value::as_bool).unwrap_or(false);
-            let catalog = item
-                .get("catalog")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let source = item.get("source").and_then(Value::as_str).unwrap_or("");
-            lines.push((
-                format!("ТИ    {}", fmt_ts(at, "%d.%m   %H:%M")),
-                LineStyle::Pink,
-            ));
-            lines.extend(
-                wrap(question, measure)
-                    .into_iter()
-                    .map(|line| (line, LineStyle::Fore)),
-            );
-            lines.push((String::new(), LineStyle::Muted));
-            let mut header = if local {
-                "CCX   +   DEEPSEEK".to_string()
-            } else {
-                "DEEPSEEK".to_string()
-            };
-            if catalog {
-                header = "CCX".to_string();
-            }
-            if !source.is_empty() && source != "Каталог CCX" {
-                header.push_str("   ·   ");
-                header.push_str(source);
-            }
-            let astart = lines.len();
-            lines.push((header, LineStyle::Accent));
-            lines.extend(answer_rows(answer, local, measure));
-            lines.push((String::new(), LineStyle::Muted));
-            answer_start = Some(astart);
-        }
-
-        let waiting_lines: Option<Vec<(String, LineStyle)>> =
-            self.waiting.as_ref().map(|pending| {
-                let mut out = Vec::new();
-                for line in wrap(&format!("❯  {}", pending.question), measure) {
-                    out.push((line, LineStyle::Fore));
-                }
-                let progress = pending
-                    .progress
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let text = if progress.is_empty() {
-                    "DeepSeek відповідає…".to_string()
-                } else {
-                    progress
-                };
-                let index = ((t * 10.0).floor() as i64).rem_euclid(SPINNER.len() as i64) as usize;
-                out.push((format!("{}  {}", SPINNER[index], text), LineStyle::Accent));
-                out
-            });
-        let has_waiting = waiting_lines.is_some();
-        if let Some(extra) = waiting_lines {
-            lines.extend(extra);
-        }
-
-        if lines.is_empty() && !has_waiting {
-            let mut y = top + 3 + ((h - 14).max(0) / 3);
-            if x == left + 2 && h >= 18 {
-                for (n, entry) in self.snapshot().lines().enumerate() {
-                    cell_put(
-                        buf,
-                        area,
-                        x,
-                        top + 3 + n as i32,
-                        &fit(entry, measure as i32),
-                        fg(TEXT),
-                    );
-                }
-                y = top + 8;
-            }
-            cell_put(buf, area, x, y, "З чого продовжити?", bold(TEXT));
-            cell_put(
-                buf,
-                area,
-                x,
-                y + 2,
-                "Enter   Надіслати повідомлення",
-                fg(VIOLET),
-            );
-            cell_put(buf, area, x, y + 3, "Tab     Вибрати контекст", fg(PINK));
-            cell_put(
-                buf,
-                area,
-                x,
-                y + 4,
-                &fit("«На чому зупинились?» — про вибраний чат.", measure as i32),
-                fg(MUTED),
-            );
-        }
-
-        let visible = (h - 7).max(0) as usize;
-        if self.jump_answer && !history.is_empty() && !has_waiting {
-            if let Some(start) = answer_start {
-                let target = lines.len() as i64 - (h as i64 - 7) - start as i64;
-                self.scroll = target.max(0) as usize;
-            }
-            self.jump_answer = false;
-        }
-        let limit = lines.len().saturating_sub(visible);
-        if self.scroll > limit {
-            self.scroll = limit;
-        }
-        let first = limit - self.scroll;
-        for j in 0..visible {
-            let Some((text, style)) = lines.get(first + j) else {
-                break;
-            };
-            let y = top + 3 + j as i32;
-            if *style == LineStyle::Label {
-                if let Some((name, _)) = text.split_once(" · ") {
-                    cell_put(buf, area, x, y, text, fg(TEXT));
-                    cell_put(buf, area, x, y, name, bold(label_color(name)));
-                } else {
-                    cell_put(buf, area, x, y, text, fg(TEXT));
-                }
-            } else {
-                let shown = fit(text, width);
-                cell_put(buf, area, x, y, &shown, line_style(*style));
-            }
-        }
-        if limit > 0 && visible > 0 && width >= 16 {
-            let last = first + visible.min(lines.len() - first);
-            let counter = format!("{}–{} / {}", first + 1, last, lines.len());
-            cell_put(buf, area, x + width - 16, top + 2, &counter, fg(MUTED));
-        }
-
-        if matches!(self.confirm, Some(Confirm::History)) {
-            cell_put(
-                buf,
-                area,
-                x,
-                top + h - 3,
-                "Стерти локальну історію асистента?",
-                bold(TEXT),
-            );
-            draw_keys(buf, area, x, top + h - 1, "Y стерти|Esc скасувати");
-            return;
-        }
-        if !self.error.is_empty() || !self.notice.is_empty() {
-            let message = if !self.error.is_empty() {
-                &self.error
-            } else {
-                &self.notice
-            };
-            cell_put(buf, area, x, top + h - 4, &fit(message, width), fg(PINK));
-        }
-        if has_waiting {
-            draw_keys(buf, area, x, top + h - 1, "Ctrl+X зупинити|Esc до чатів");
-            return;
-        }
-        let label = match self.context {
-            Context::Reports => "Tab   Звіти   ·   Локально".to_owned(),
-            Context::MessageOnly => format!("Tab   {}", MESSAGE_MODE),
-            Context::Agent => format!("Tab   {}  ·  Пошук на ПК  ·  Маскування", AGENT_MODE),
-        };
-        cell_put(buf, area, x, top + h - 3, &fit(&label, width), bold(VIOLET));
-        let hint = match self.context {
-            Context::Reports => "Покажи останні 20 чатів",
-            Context::MessageOnly => "Твоє повідомлення",
-            Context::Agent => "Твоє питання або Enter для зведення",
-        };
-        draw_field(
-            buf,
-            area,
-            (x, top + h - 2, width),
-            &self.question,
-            self.cursor,
-            hint,
-        );
-        draw_keys(
-            buf,
-            area,
-            x,
-            top + h - 1,
-            "Enter надіслати|Esc назад|↑↓ історія|Ctrl+K очистити",
-        );
-    }
-
-    fn draw_digest(&self, buf: &mut Buffer, area: Rect, separator: i32) {
-        let left = area.left() as i32;
-        let top = area.top() as i32;
-        let h = area.height as i32;
-        let width = separator - left;
-        let (today, done) = self.today();
-        let today_date = Local::now().date_naive();
-        let active: Vec<String> = self
-            .chats
-            .iter()
-            .filter(|chat| chat.busy)
-            .map(|chat| chat.title.clone())
-            .collect();
-        let recent: Vec<String> = self
-            .chats
-            .iter()
-            .filter(|chat| {
-                !chat.busy
-                    && day_difference(today_date, chat.updated)
-                        .map(|days| days == 0 || days == 1)
-                        .unwrap_or(false)
-            })
-            .map(|chat| chat.title.clone())
-            .collect();
-        let mut working = active;
-        working.extend(
-            today
-                .iter()
-                .filter(|row| item_state(row) != 0)
-                .map(|row| item_text(row).to_string()),
-        );
-        let finished: Vec<String> = done.iter().map(|row| item_text(row).to_string()).collect();
-        let mut later: Vec<String> = today
-            .iter()
-            .filter(|row| item_state(row) == 0)
-            .map(|row| item_text(row).to_string())
-            .collect();
-        later.extend(self.section(2).iter().map(|row| item_text(row).to_string()));
-        let memory: Vec<String> = self
-            .section(4)
-            .iter()
-            .map(|row| item_text(row).to_string())
-            .collect();
-        let groups = [
-            ("У РОБОТІ", "▶", working),
-            ("ОНОВЛЕНО ЗА ДВА ДНІ", "·", recent),
-            ("ГОТОВО СЬОГОДНІ", "✓", finished),
-            ("ДАЛІ", "□", later),
-            ("ПАМ’ЯТЬ", "↳", memory),
-        ];
-        let per_group = (((h - 3) / 5) - 2).clamp(1, 5) as usize;
-        let mut y = top + 3;
-        for (label, symbol, values) in groups {
-            if y >= top + h - 3 {
-                break;
-            }
-            let values = if values.is_empty() {
-                vec!["—".to_string()]
-            } else {
-                values
-            };
-            cell_put(buf, area, left + 2, y, label, bold(VIOLET));
-            let count = if values.len() == 1 && values[0] == "—" {
-                0
-            } else {
-                values.len()
-            };
-            cell_put(
-                buf,
-                area,
-                left + width - 5,
-                y,
-                &count.to_string(),
-                fg(MUTED),
-            );
-            y += 1;
-            for value in values.iter().take(per_group) {
-                let empty = value == "—";
-                cell_put(
-                    buf,
-                    area,
-                    left + 2,
-                    y,
-                    symbol,
-                    if empty { fg(MUTED) } else { bold(PINK) },
-                );
-                cell_put(
-                    buf,
-                    area,
-                    left + 5,
-                    y,
-                    &fit(value, (width - 7).max(0)),
-                    fg(TEXT),
-                );
-                y += 1;
-            }
-            y += 1;
-        }
-        cell_put(
-            buf,
-            area,
-            left + 2,
-            top + h - 1,
-            "Лише на цьому пристрої",
-            fg(MUTED),
-        );
     }
 }
 
@@ -1658,6 +1090,7 @@ fn keyname(c: char) -> String {
             'н' => 'y',
             'г' => 'u',
             'й' => 'q',
+            'ч' => 'x',
             other => other,
         };
         mapped.to_string()
@@ -1791,7 +1224,7 @@ fn item_at(item: &Value) -> f64 {
     item.get("at").map(value_f64).unwrap_or(0.0)
 }
 
-fn item_effective_section(item: &Value) -> usize {
+pub(crate) fn item_effective_section(item: &Value) -> usize {
     if item_state(item) == 2 {
         3
     } else {
@@ -1829,12 +1262,6 @@ fn fmt_ts(timestamp: f64, format: &str) -> String {
     local_datetime(timestamp)
         .map(|moment| moment.format(format).to_string())
         .unwrap_or_default()
-}
-
-fn day_difference(today: NaiveDate, timestamp: i64) -> Option<i64> {
-    DateTime::<Utc>::from_timestamp(timestamp, 0)
-        .map(|moment| moment.with_timezone(&Local).date_naive())
-        .map(|day| today.signed_duration_since(day).num_days())
 }
 
 fn append_history(data: &mut Value, entry: Value) {
@@ -2018,15 +1445,6 @@ fn fg(color: Color) -> Style {
 
 fn bold(color: Color) -> Style {
     Style::default().fg(color).add_modifier(Modifier::BOLD)
-}
-
-fn state_color(state: i64) -> Color {
-    match state {
-        0 => VIOLET,
-        1 => PINK,
-        2 => DONE,
-        _ => TEXT,
-    }
 }
 
 fn clear_rect(buf: &mut Buffer, area: Rect, x: i32, y: i32, width: i32, height: i32, style: Style) {

@@ -3,7 +3,7 @@
 //! Databases are always opened read-only: a missing database is reported as an
 //! error by `messages` and simply contributes no rows to `load`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,8 @@ use rusqlite::{Connection, OpenFlags, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as Json};
 
+use crate::accounts::Account;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Chat {
     pub kind: String,
@@ -25,14 +27,22 @@ pub struct Chat {
     pub extra: String,
     pub updated: i64,
     pub busy: bool,
+    #[serde(default)]
+    pub opened: bool,
     pub child: bool,
     pub parent: String,
+    #[serde(skip)]
+    pub account: Account,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Message {
     pub role: String,
     pub text: String,
+    #[serde(default)]
+    pub at_ms: Option<i64>,
+    #[serde(default)]
+    pub ordinal: i64,
 }
 
 const CODEX_ROWS: &str = r#"
@@ -120,18 +130,57 @@ ORDER BY seq
 "#;
 
 #[derive(Clone, Debug)]
+struct CodexLocations {
+    state: PathBuf,
+    history: PathBuf,
+}
+
+#[derive(Clone, Debug)]
 struct Locations {
     state: PathBuf,
     history: PathBuf,
     opencode: PathBuf,
+    others: HashMap<Account, CodexLocations>,
 }
 
-fn locations() -> Locations {
+fn codex_locations(home: &Path) -> CodexLocations {
+    CodexLocations {
+        state: home.join("state_5.sqlite"),
+        history: home.join("thread_history_1.sqlite"),
+    }
+}
+
+fn other_codex_locations() -> HashMap<Account, CodexLocations> {
+    Account::ALL
+        .into_iter()
+        .filter(|account| *account != Account::A && account.available())
+        .map(|account| (account, codex_locations(&account.home())))
+        .collect()
+}
+
+fn a_locations() -> Locations {
     let (state, history, opencode) = paths();
     Locations {
         state,
         history,
         opencode,
+        others: HashMap::new(),
+    }
+}
+
+fn locations() -> Locations {
+    let mut loc = a_locations();
+    loc.others = other_codex_locations();
+    loc
+}
+
+impl Locations {
+    fn codex_history_for(&self, account: Account) -> Option<&Path> {
+        if account == Account::A {
+            Some(self.history.as_path())
+        } else {
+            self.others.get(&account).map(|loc| loc.history.as_path())
+        }
     }
 }
 
@@ -182,17 +231,52 @@ fn open_readonly(path: &Path, timeout_ms: u64) -> rusqlite::Result<Connection> {
 }
 
 /// Load every visible Codex and OpenCode chat, including OpenCode children,
-/// newest first.
+/// newest first. Only the A profile is included.
 pub fn load() -> Vec<Chat> {
-    load_at(&locations())
+    load_at(&a_locations())
 }
 
 fn load_at(loc: &Locations) -> Vec<Chat> {
+    let mut chats = load_sources(loc);
+    // Stable sort: rows with the same timestamp keep their source order.
+    chats.sort_by_key(|a| std::cmp::Reverse(a.updated));
+    chats
+}
+
+/// Load desktop chats: A Codex plus OpenCode, and B-H Codex only when each
+/// profile is available. Non-A profiles never contribute OpenCode rows.
+pub fn load_desktop() -> Vec<Chat> {
+    load_desktop_at(&locations())
+}
+
+fn load_desktop_at(loc: &Locations) -> Vec<Chat> {
+    let mut chats = load_sources(loc);
+    for account in Account::ALL
+        .into_iter()
+        .filter(|account| *account != Account::A)
+    {
+        let Some(codex) = loc.others.get(&account) else {
+            continue;
+        };
+        let codex_busy = codex_busy_ids(&codex.history);
+        if let Ok(connection) = open_readonly(&codex.state, 2_000)
+            && let Ok(rows) = read_codex(&connection, &codex_busy, account)
+        {
+            chats.extend(rows);
+        }
+    }
+    // Stable sort: rows with the same timestamp keep their source order
+    // (A Codex, A OpenCode, then available B-H Codex in profile order).
+    chats.sort_by_key(|a| std::cmp::Reverse(a.updated));
+    chats
+}
+
+fn load_sources(loc: &Locations) -> Vec<Chat> {
     let mut chats = Vec::new();
 
     let codex_busy = codex_busy_ids(&loc.history);
     if let Ok(connection) = open_readonly(&loc.state, 2_000)
-        && let Ok(rows) = read_codex(&connection, &codex_busy)
+        && let Ok(rows) = read_codex(&connection, &codex_busy, Account::A)
     {
         chats.extend(rows);
     }
@@ -202,8 +286,6 @@ fn load_at(loc: &Locations) -> Vec<Chat> {
         chats.extend(read_opencode(&connection, &opencode_busy));
     }
 
-    // Stable sort: rows with the same timestamp keep their source order.
-    chats.sort_by_key(|a| std::cmp::Reverse(a.updated));
     chats
 }
 
@@ -253,7 +335,19 @@ fn opencode_busy_ids(path: &Path) -> HashSet<String> {
     busy
 }
 
-fn read_codex(connection: &Connection, busy: &HashSet<String>) -> rusqlite::Result<Vec<Chat>> {
+fn read_codex(
+    connection: &Connection,
+    busy: &HashSet<String>,
+    account: Account,
+) -> rusqlite::Result<Vec<Chat>> {
+    // A Codex child is also an independently resumable conversation.
+    let mut parents = std::collections::HashMap::<String, String>::new();
+    if let Ok(mut stmt) =
+        connection.prepare("SELECT child_thread_id,parent_thread_id FROM thread_spawn_edges")
+        && let Ok(edges) = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    {
+        parents.extend(edges.flatten());
+    }
     let mut statement = connection.prepare(CODEX_ROWS)?;
     let mut rows = statement.query([])?;
     let mut out = Vec::new();
@@ -298,6 +392,7 @@ fn read_codex(connection: &Connection, busy: &HashSet<String>) -> rusqlite::Resu
 
         out.push(Chat {
             kind: "codex".to_owned(),
+            parent: parents.remove(&id).unwrap_or_default(),
             id,
             title,
             detail,
@@ -305,8 +400,9 @@ fn read_codex(connection: &Connection, busy: &HashSet<String>) -> rusqlite::Resu
             extra,
             updated,
             busy: is_busy,
+            opened: false,
             child: false,
-            parent: String::new(),
+            account,
         });
     }
     Ok(out)
@@ -380,8 +476,10 @@ fn read_opencode_query(
             extra,
             updated,
             busy: is_busy,
+            opened: false,
             child,
             parent,
+            account: Account::A,
         });
     }
     Ok(out)
@@ -390,13 +488,24 @@ fn read_opencode_query(
 /// Reuse the same text visibility filter for local search, stopping on the
 /// first match and skipping bulky tool output before JSON parsing.
 pub fn contains(chat: &Chat, term: &str, cancel: &std::sync::atomic::AtomicBool) -> Result<bool> {
-    let (_, history, oc) = paths();
+    contains_at(chat, term, cancel, &locations())
+}
+
+fn contains_at(
+    chat: &Chat,
+    term: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    loc: &Locations,
+) -> Result<bool> {
     let (path, query) = if chat.kind == "codex" {
-        (history, CODEX_MESSAGES)
+        let Some(path) = loc.codex_history_for(chat.account) else {
+            anyhow::bail!("Codex account {} is unavailable", chat.account.label())
+        };
+        (path, CODEX_MESSAGES)
     } else {
-        (oc, OPENCODE_MESSAGES)
+        (loc.opencode.as_path(), OPENCODE_MESSAGES)
     };
-    let db = open_readonly(&path, 500)?;
+    let db = open_readonly(path, 500)?;
     let mut stmt = db.prepare(query)?;
     let mut rows = stmt.query([&chat.id])?;
     let term = term.to_lowercase();
@@ -420,19 +529,25 @@ pub fn contains(chat: &Chat, term: &str, cancel: &std::sync::atomic::AtomicBool)
     Ok(false)
 }
 pub fn outcome(chat: &Chat) -> &'static str {
-    let (_, history, oc) = paths();
+    outcome_at(chat, &locations())
+}
+
+fn outcome_at(chat: &Chat, loc: &Locations) -> &'static str {
     let (path, query) = if chat.kind == "codex" {
+        let Some(path) = loc.codex_history_for(chat.account) else {
+            return "unknown";
+        };
         (
-            history,
+            path,
             "SELECT status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1",
         )
     } else {
         (
-            oc,
+            loc.opencode.as_path(),
             "SELECT CASE WHEN idle_outcome='succeeded' THEN (SELECT CASE WHEN json_valid(data) THEN json_extract(data,'$.finish') END FROM session_message WHERE session_id=?1 AND type='assistant' ORDER BY seq DESC LIMIT 1) ELSE idle_outcome END FROM session_v2 WHERE id=?1",
         )
     };
-    match open_readonly(&path, 150)
+    match open_readonly(path, 150)
         .and_then(|c| c.query_row(query, [&chat.id], |r| r.get::<_, String>(0)))
         .as_deref()
     {
@@ -449,29 +564,56 @@ pub fn messages(chat: &Chat) -> Result<Vec<Message>> {
 }
 
 fn messages_at(chat: &Chat, loc: &Locations) -> Result<Vec<Message>> {
-    match chat.kind.as_str() {
-        "codex" => read_messages(&loc.history, "Codex", CODEX_MESSAGES, &chat.id, false),
-        "opencode" => read_messages(&loc.opencode, "OpenCode", OPENCODE_MESSAGES, &chat.id, true),
-        // Unknown sources simply have no visible dialogue.
-        _ => Ok(Vec::new()),
-    }
+    read_messages(chat, loc, None)
 }
 
-fn read_messages(
-    path: &Path,
-    source: &str,
-    query: &str,
-    id: &str,
-    opencode: bool,
-) -> Result<Vec<Message>> {
+/// Use message time, including for chats resumed on a later date. A legacy
+/// schema can still return undated dialogue, but cannot answer a date query.
+pub(crate) fn messages_between(chat: &Chat, start: i64, end: i64) -> Result<Vec<Message>> {
+    read_messages(chat, &locations(), Some((start, end)))
+}
+
+fn read_messages(chat: &Chat, loc: &Locations, window: Option<(i64, i64)>) -> Result<Vec<Message>> {
+    let (path, source, legacy, timed): (&Path, &str, &str, &str) = match chat.kind.as_str() {
+        "codex" => {
+            let Some(path) = loc.codex_history_for(chat.account) else {
+                anyhow::bail!("Codex account {} is unavailable", chat.account.label())
+            };
+            (
+                path,
+                "Codex",
+                CODEX_MESSAGES,
+                "SELECT item_type, item_json, created_at_ms, rollout_ordinal FROM thread_items
+             WHERE thread_id=?1 AND item_type IN ('userMessage','agentMessage')
+             AND created_at_ms >= ?2 AND created_at_ms < ?3 ORDER BY rollout_ordinal",
+            )
+        }
+        "opencode" => (
+            loc.opencode.as_path(),
+            "OpenCode",
+            OPENCODE_MESSAGES,
+            "SELECT type, data, time_created, seq FROM session_message
+             WHERE session_id=?1 AND type IN ('user','assistant')
+             AND time_created >= ?2 AND time_created < ?3 ORDER BY seq",
+        ),
+        _ => return Ok(Vec::new()),
+    };
     let connection =
         open_readonly(path, 1_000).with_context(|| format!("cannot open {source} database"))?;
-    let mut statement = connection
-        .prepare(query)
-        .with_context(|| format!("cannot read {source} messages"))?;
-    let mut rows = statement
-        .query([id])
-        .with_context(|| format!("cannot query {source} messages"))?;
+    let mut statement = match connection.prepare(timed) {
+        Ok(stmt) => stmt,
+        Err(_) if window.is_none() => connection.prepare(legacy)?,
+        Err(e) => return Err(e.into()),
+    };
+    let dated = statement.column_count() == 4;
+    let (start, end) = window.unwrap_or((i64::MIN, i64::MAX));
+    let id = &chat.id;
+    let mut rows = if dated {
+        statement.query(rusqlite::params![id, start, end])
+    } else {
+        statement.query([id])
+    }
+    .with_context(|| format!("cannot query {source} messages"))?;
     let mut out = Vec::new();
 
     while let Some(row) = rows
@@ -489,12 +631,14 @@ fn read_messages(
         if text.trim().is_empty() {
             continue;
         }
-        let is_user = if opencode {
+        let is_user = if chat.kind == "opencode" {
             tag == "user"
         } else {
             tag == "userMessage"
         };
         out.push(Message {
+            at_ms: if dated { row.get(2)? } else { None },
+            ordinal: if dated { row.get(3)? } else { out.len() as i64 },
             role: if is_user { "user" } else { "assistant" }.to_owned(),
             text,
         });
@@ -726,7 +870,25 @@ mod tests {
             state: root.join("codex").join("state_5.sqlite"),
             history: root.join("codex").join("thread_history_1.sqlite"),
             opencode: root.join("data").join("opencode").join("opencode.db"),
+            others: HashMap::new(),
         }
+    }
+
+    fn profile_root(root: &Path, account: Account) -> PathBuf {
+        root.join(format!("codex-{}", account.label().to_ascii_lowercase()))
+    }
+
+    fn profile_fixture_locations(root: &Path, accounts: &[Account]) -> Locations {
+        let mut loc = fixture_locations(root);
+        for &account in accounts {
+            loc.others
+                .insert(account, codex_locations(&profile_root(root, account)));
+        }
+        loc
+    }
+
+    fn b_fixture_locations(root: &Path) -> Locations {
+        profile_fixture_locations(root, &[Account::B])
     }
 
     #[test]
@@ -1309,12 +1471,57 @@ mod tests {
     }
 
     #[test]
+    fn dated_dialogues_include_start_and_exclude_end_on_both_platforms() {
+        let dir = tempdir().unwrap();
+        let loc = fixture_locations(dir.path());
+        open_fixture(&loc.history).execute_batch(r#"
+            CREATE TABLE thread_items(thread_id, item_type, item_json, created_at_ms, rollout_ordinal);
+            INSERT INTO thread_items VALUES
+              ('a','agentMessage','{"text":"after"}',2000,5),
+              ('a','userMessage','{"text":"before"}',999,1),
+              ('a','userMessage','{"text":"question"}',1000,2),
+              ('a','agentMessage','{"text":"answer"}',1999,4),
+              ('a','agentMessage','{"text":"hidden","ignored":true}',1100,3);
+        "#).unwrap();
+        open_fixture(&loc.opencode)
+            .execute_batch(
+                r#"
+            CREATE TABLE session_message(session_id, type, data, time_created, seq);
+            INSERT INTO session_message VALUES
+              ('a','assistant','{"content":[{"type":"text","text":"after"}]}',2000,5),
+              ('a','user','{"text":"before"}',999,1),
+              ('b','user','{"text":"other session"}',1000,1),
+              ('a','user','{"text":"question"}',1000,2),
+              ('a','assistant','{"content":[{"type":"text","text":"answer"}]}',1999,4),
+              ('a','assistant','{"content":[{"type":"reasoning","text":"hidden"}]}',1100,3);
+        "#,
+            )
+            .unwrap();
+        for kind in ["codex", "opencode"] {
+            let chat = Chat {
+                kind: kind.into(),
+                id: "a".into(),
+                updated: 99999,
+                ..Default::default()
+            };
+            let messages = read_messages(&chat, &loc, Some((1000, 2000))).unwrap();
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[0].text, "question");
+            assert_eq!(messages[0].at_ms, Some(1000));
+            assert_eq!(messages[1].text, "answer");
+            assert_eq!(messages[1].ordinal, 4);
+            assert_eq!(messages_at(&chat, &loc).unwrap().len(), 4);
+        }
+    }
+
+    #[test]
     fn missing_databases_are_never_created() {
         let dir = tempdir().unwrap();
         let loc = Locations {
             state: dir.path().join("none").join("state_5.sqlite"),
             history: dir.path().join("none").join("thread_history_1.sqlite"),
             opencode: dir.path().join("none").join("opencode").join("opencode.db"),
+            others: HashMap::new(),
         };
 
         assert!(load_at(&loc).is_empty());
@@ -1339,5 +1546,220 @@ mod tests {
         assert!(messages_at(&opencode, &loc).is_err());
         assert!(!loc.opencode.exists());
         assert!(!dir.path().join("none").exists());
+    }
+
+    fn create_codex_state(path: &Path, rows: &[(&str, i64)]) {
+        let conn = open_fixture(path);
+        conn.execute_batch(
+            r#"
+            CREATE TABLE threads (
+                id TEXT, name TEXT, agent_nickname TEXT, title TEXT, model TEXT,
+                updated_at INTEGER, cwd TEXT, reasoning_effort TEXT, agent_role TEXT,
+                archived INTEGER
+            );
+            "#,
+        )
+        .unwrap();
+        for &(id, updated) in rows {
+            conn.execute(
+                "INSERT INTO threads (id, name, title, model, updated_at, archived) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                params![
+                    id,
+                    format!("Name {id}"),
+                    format!("Title {id}"),
+                    "gpt-5",
+                    updated
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    fn create_opencode(path: &Path, id: &str, updated_ms: i64) {
+        let conn = open_fixture(path);
+        conn.execute_batch(
+            r#"
+            CREATE TABLE session_v2 (
+                id TEXT, title TEXT, directory TEXT, agent TEXT, time_updated INTEGER,
+                parent_id TEXT, time_archived INTEGER, time_suspended INTEGER,
+                time_busy INTEGER, time_idle INTEGER, model TEXT
+            );
+            CREATE TABLE session_message (
+                session_id TEXT, type TEXT, data TEXT, seq INTEGER
+            );
+            CREATE TABLE job (
+                session_id TEXT, status TEXT
+            );
+            "#,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id, title, directory, time_updated, model) \
+             VALUES (?1, ?2, 'dir', ?3, ?4)",
+            params![id, format!("Title {id}"), updated_ms, r#"{"id":"m"}"#],
+        )
+        .unwrap();
+    }
+
+    fn create_codex_history(path: &Path, text: &str, status: &str) {
+        let conn = open_fixture(path);
+        conn.execute_batch(
+            r#"
+            CREATE TABLE thread_items (
+                thread_id TEXT, item_type TEXT, item_json TEXT, rollout_ordinal INTEGER
+            );
+            CREATE TABLE thread_turns (
+                thread_id TEXT, rollout_ordinal INTEGER, status TEXT, completed_at INTEGER
+            );
+            "#,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO thread_items VALUES ('same', 'userMessage', ?1, 1)",
+            params![format!(r#"{{"text":"{text}"}}"#)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO thread_turns VALUES ('same', 1, ?1, NULL)",
+            params![status],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn desktop_without_b_matches_a_only_load_and_load_excludes_b() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let loc = b_fixture_locations(root);
+        create_codex_state(&loc.state, &[("a1", 300)]);
+        create_codex_state(&loc.others.get(&Account::B).unwrap().state, &[("b1", 500)]);
+
+        let mut absent = fixture_locations(root);
+        absent.others.clear();
+        assert_eq!(load_desktop_at(&absent), load_at(&absent));
+
+        // `load()` is `load_at(&a_locations())`: B never appears in A-only loads.
+        let loaded = load_at(&loc);
+        let ids: Vec<&str> = loaded.iter().map(|chat| chat.id.as_str()).collect();
+        assert_eq!(ids, vec!["a1"]);
+        assert!(loaded.iter().all(|chat| chat.account == Account::A));
+        assert!(load_desktop_at(&loc).iter().any(|chat| chat.id == "b1"));
+    }
+
+    #[test]
+    fn desktop_merges_b_codex_sorted_with_stable_ties_and_never_b_opencode() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let loc = b_fixture_locations(root);
+        create_codex_state(&loc.state, &[("a-late", 400), ("tie-a", 300)]);
+        let b = loc.others.get(&Account::B).unwrap().clone();
+        create_codex_state(&b.state, &[("b-late", 500), ("tie-b", 300)]);
+        create_opencode(&loc.opencode, "op", 300_000);
+        // A decoy OpenCode database inside the B profile must never be read.
+        create_opencode(
+            &root.join("codex-b").join("opencode").join("opencode.db"),
+            "b-op",
+            900_000,
+        );
+
+        let desktop = load_desktop_at(&loc);
+        let ids: Vec<&str> = desktop.iter().map(|chat| chat.id.as_str()).collect();
+        assert_eq!(ids, vec!["b-late", "a-late", "tie-a", "op", "tie-b"]);
+        let accounts: Vec<Account> = desktop.iter().map(|chat| chat.account).collect();
+        assert_eq!(
+            accounts,
+            vec![Account::B, Account::A, Account::A, Account::A, Account::B]
+        );
+        assert_eq!(desktop[0].title, "Name b-late");
+        assert_eq!(desktop[1].title, "Name a-late");
+        assert_eq!(desktop[2].title, "Name tie-a");
+        assert_eq!(desktop[3].kind, "opencode");
+        assert_eq!(desktop[3].title, "Title op");
+        assert_eq!(desktop[4].title, "Name tie-b");
+        assert!(!desktop.iter().any(|chat| chat.id == "b-op"));
+
+        let a_only = load_at(&loc);
+        let a_ids: Vec<&str> = a_only.iter().map(|chat| chat.id.as_str()).collect();
+        assert_eq!(a_ids, vec!["a-late", "tie-a", "op"]);
+        assert!(a_only.iter().all(|chat| chat.account == Account::A));
+    }
+
+    #[test]
+    fn same_thread_id_routes_messages_outcome_and_contains_by_account() {
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempdir().unwrap();
+        let loc = b_fixture_locations(dir.path());
+        create_codex_history(&loc.history, "from A", "completed");
+        create_codex_history(
+            &loc.others.get(&Account::B).unwrap().history,
+            "from B",
+            "interrupted",
+        );
+
+        let a = Chat {
+            kind: "codex".to_owned(),
+            id: "same".to_owned(),
+            account: Account::A,
+            ..Default::default()
+        };
+        let b = Chat {
+            kind: "codex".to_owned(),
+            id: "same".to_owned(),
+            account: Account::B,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+
+        let a_texts: Vec<String> = messages_at(&a, &loc)
+            .unwrap()
+            .into_iter()
+            .map(|message| message.text)
+            .collect();
+        let b_texts: Vec<String> = messages_at(&b, &loc)
+            .unwrap()
+            .into_iter()
+            .map(|message| message.text)
+            .collect();
+        assert_eq!(a_texts, vec!["from A"]);
+        assert_eq!(b_texts, vec!["from B"]);
+
+        assert_eq!(outcome_at(&a, &loc), "answered");
+        assert_eq!(outcome_at(&b, &loc), "interrupted");
+
+        assert!(contains_at(&a, "from a", &cancel, &loc).unwrap());
+        assert!(!contains_at(&a, "from b", &cancel, &loc).unwrap());
+        assert!(contains_at(&b, "from b", &cancel, &loc).unwrap());
+        assert!(!contains_at(&b, "from a", &cancel, &loc).unwrap());
+    }
+
+    #[test]
+    fn unavailable_or_missing_b_is_fail_closed() {
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let b = Chat {
+            kind: "codex".to_owned(),
+            id: "same".to_owned(),
+            account: Account::B,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+
+        // B unavailable: no B locations at all.
+        let mut loc = fixture_locations(root);
+        assert!(messages_at(&b, &loc).is_err());
+        assert!(contains_at(&b, "x", &cancel, &loc).is_err());
+        assert_eq!(outcome_at(&b, &loc), "unknown");
+
+        // B marked available, but its databases are missing: nothing is created.
+        loc.others
+            .insert(Account::B, codex_locations(&root.join("missing-b")));
+        assert!(messages_at(&b, &loc).is_err());
+        assert!(contains_at(&b, "x", &cancel, &loc).is_err());
+        assert_eq!(outcome_at(&b, &loc), "unknown");
+        assert!(!root.join("missing-b").exists());
     }
 }

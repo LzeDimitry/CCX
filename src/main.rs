@@ -1,17 +1,17 @@
 use anyhow::{Result, ensure};
-use ccx::{app::App, catalog, delivery, mobile};
+use ccx::{app::App, delivery, mobile, session};
 use crossterm::{
     cursor::Show,
     event::{
         self, DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
-        Event, KeyEventKind,
+        Event, KeyEventKind, MouseButton, MouseEventKind,
     },
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     time::Duration,
 };
 
@@ -25,6 +25,9 @@ fn restore() {
         Show,
         LeaveAlternateScreen
     );
+    let mut out = io::stdout();
+    let _ = out.write_all(b"\x1b[?1006l\x1b[?1000l");
+    let _ = out.flush();
 }
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -36,7 +39,10 @@ fn main() -> Result<()> {
         .skip(1)
         .filter(|s| s != "--inline")
         .collect();
-    let mode = args.first().map_or("", String::as_str);
+    let mode = match args.first().map_or("", String::as_str) {
+        "settings" => "--settings",
+        other => other,
+    };
     ensure!(args.len() <= 1, "Run ccx --help");
     match mode {
         "mobile" => {
@@ -51,7 +57,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         "--check" => {
-            let chats = catalog::load();
+            let chats = session::current_chats();
             for source in ["codex", "opencode"] {
                 let rows: Vec<_> = chats.iter().filter(|c| c.kind == source).collect();
                 let active = rows.iter().filter(|c| c.busy).count();
@@ -59,11 +65,11 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-        "" | "--settings" | "settings" | "--scenes" | "--no-splash"
+        "" | "--settings" | "--scenes" | "--no-splash" | "--orbit"
             if io::stdout().is_terminal() && io::stdin().is_terminal() => {}
         _ => {
             println!(
-                "ccx [--no-splash | --settings | --scenes | --check | agents | mobile]\n72 × 14+    S анімації    ? довідка    Q вихід"
+                "ccx [--orbit | --no-splash | --settings | --scenes | --check | agents | mobile]\n72 × 14+    Пробіл Орбіта   / пошук   M дії   ? довідка   Q вихід"
             );
             return Ok(());
         }
@@ -83,6 +89,8 @@ fn main() -> Result<()> {
         EnableBracketedPaste,
         EnableFocusChange
     )?;
+    stdout.write_all(b"\x1b[?1000h\x1b[?1006h")?;
+    stdout.flush()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
     terminal.clear()?;
     let mut focus = true;
@@ -123,6 +131,9 @@ fn main() -> Result<()> {
                     if app.key(k) {
                         return Ok(());
                     }
+                }
+                Event::Mouse(m) if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) => {
+                    app.mouse(m)
                 }
                 Event::Paste(text) => app.paste(&text),
                 _ => {}

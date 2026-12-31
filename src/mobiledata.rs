@@ -17,7 +17,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
-use crate::catalog::Chat;
+use crate::{accounts::Account, catalog::Chat};
 
 static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -280,53 +280,10 @@ fn map_state(status: Option<&str>) -> &'static str {
     }
 }
 
-fn missing_flag(extra: &str) -> bool {
-    if extra.is_empty() {
-        return false;
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(extra) {
-        match v {
-            Value::Bool(b) => return b,
-            Value::String(s) => return s == "missing" || s == "true" || s == "1",
-            Value::Object(map) => {
-                if let Some(v) = map.get("missing") {
-                    return match v {
-                        Value::Bool(b) => *b,
-                        Value::String(s) => s == "true" || s == "1" || s == "missing",
-                        Value::Number(n) => n.as_i64().map(|i| i != 0).unwrap_or(false),
-                        _ => false,
-                    };
-                }
-                return false;
-            }
-            _ => {}
-        }
-    }
-    matches!(extra, "missing" | "true" | "1")
-}
-
-fn extra_open(extra: &str) -> bool {
-    if extra == "open" {
-        return true;
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(extra) {
-        match v {
-            Value::String(s) => return s == "open",
-            Value::Object(map) => {
-                if let Some(s) = map.get("status").and_then(Value::as_str) {
-                    return s == "open";
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 fn chat_status(row: &Chat) -> String {
     if row.busy {
         "busy".to_string()
-    } else if extra_open(&row.extra) {
+    } else if row.opened {
         "open".to_string()
     } else {
         String::new()
@@ -346,7 +303,7 @@ fn display_folder(detail: &str) -> String {
 }
 
 pub(crate) fn is_child(row: &Chat) -> bool {
-    row.child || !row.parent.is_empty()
+    row.child
 }
 
 fn active_opencode_ids(rows: &[Chat]) -> HashSet<String> {
@@ -356,23 +313,27 @@ fn active_opencode_ids(rows: &[Chat]) -> HashSet<String> {
         .collect()
 }
 
-fn worker_counts(rows: &[Chat]) -> HashMap<(String, String), i64> {
-    let mut edges: HashMap<(String, String), (String, String)> = HashMap::new();
-    let mut busy: HashMap<(String, String), bool> = HashMap::new();
+type WorkerKey = (Account, String, String);
+fn worker_key(r: &Chat) -> WorkerKey {
+    (r.account, r.kind.clone(), r.id.clone())
+}
+fn worker_counts(rows: &[Chat]) -> HashMap<WorkerKey, i64> {
+    let mut edges: HashMap<WorkerKey, WorkerKey> = HashMap::new();
+    let mut busy: HashMap<WorkerKey, bool> = HashMap::new();
     for r in rows {
-        let key = (r.kind.clone(), r.id.clone());
+        let key = worker_key(r);
         busy.insert(key.clone(), r.busy);
         if !r.parent.is_empty() {
-            edges.insert(key, (r.kind.clone(), r.parent.clone()));
+            edges.insert(key, (r.account, r.kind.clone(), r.parent.clone()));
         }
     }
-    let children: Vec<(String, String)> = edges.keys().cloned().collect();
-    let mut workers: HashMap<(String, String), i64> = HashMap::new();
+    let children: Vec<WorkerKey> = edges.keys().cloned().collect();
+    let mut workers: HashMap<WorkerKey, i64> = HashMap::new();
     for child in children {
         if !busy.get(&child).copied().unwrap_or(false) {
             continue;
         }
-        let mut seen: HashSet<(String, String)> = HashSet::new();
+        let mut seen: HashSet<WorkerKey> = HashSet::new();
         seen.insert(child.clone());
         let mut current = child;
         while let Some(parent) = edges.get(&current) {
@@ -431,13 +392,14 @@ pub fn listing(rows: &[Chat]) -> Result<Value> {
         };
         let item = json!({
             "kind": r.kind,
+            "account": r.account.label(),
             "id": r.id,
             "title": truncate_chars(title, 200),
             "model": r.model,
             "folder": display_folder(&r.detail),
-            "missing": !Path::new(&r.detail).is_dir() || missing_flag(&r.extra),
+            "missing": !Path::new(&r.detail).is_dir(),
             "workers": workers
-                .get(&(r.kind.clone(), r.id.clone()))
+                .get(&worker_key(r))
                 .copied()
                 .unwrap_or(0),
             "started": started,
@@ -1079,6 +1041,14 @@ fn resolve_lexical(p: &Path) -> PathBuf {
     out
 }
 
+fn codex_databases(account: Account) -> (PathBuf, PathBuf) {
+    let dir = account.home();
+    (
+        dir.join("state_5.sqlite"),
+        dir.join("thread_history_1.sqlite"),
+    )
+}
+
 fn previous_format(state_db: &Path, sid: &str) -> Result<Vec<HistItem>> {
     let con = open_ro(state_db)?;
     let mut stmt = con.prepare("select rollout_path from threads where id=? and archived=0")?;
@@ -1089,8 +1059,10 @@ fn previous_format(state_db: &Path, sid: &str) -> Result<Vec<HistItem>> {
         return Ok(Vec::new());
     };
 
-    let home = crate::home();
-    let sessions = home.join(".codex").join("sessions");
+    let sessions = state_db
+        .parent()
+        .context("missing profile root")?
+        .join("sessions");
     let sessions_resolved =
         std::fs::canonicalize(&sessions).unwrap_or_else(|_| resolve_lexical(&sessions));
     let Some(file_path) = std::fs::canonicalize(PathBuf::from(raw)).ok() else {
@@ -1281,7 +1253,7 @@ pub fn history(row: &Chat, body: &Value, all: &[Chat]) -> Result<Value> {
 
         let mut active = active_opencode_ids(all);
         let workers = worker_counts(all)
-            .get(&(row.kind.clone(), row.id.clone()))
+            .get(&worker_key(row))
             .copied()
             .unwrap_or(0);
         let row_status = chat_status(row);
@@ -1332,10 +1304,10 @@ pub fn history(row: &Chat, body: &Value, all: &[Chat]) -> Result<Value> {
     }
 
     let workers = worker_counts(all)
-        .get(&(row.kind.clone(), row.id.clone()))
+        .get(&worker_key(row))
         .copied()
         .unwrap_or(0);
-    let (state_db, hist_db, _) = crate::catalog::paths();
+    let (state_db, hist_db) = codex_databases(row.account);
     let con = open_ro(&hist_db)?;
     let mut result = codex_history(&con, &state_db, &row.id, before)?;
     let interrupt_present = result.get("interruptId").map(json_truthy).unwrap_or(false);
@@ -1682,7 +1654,8 @@ pub fn work(row: &Chat, body: &Value, all: &[Chat]) -> Result<Value> {
 
     let active = active_opencode_ids(all);
     let oc = row.kind == "opencode";
-    let (state_db, hist_db, oc_db) = crate::catalog::paths();
+    let (_, _, oc_db) = crate::catalog::paths();
+    let (state_db, hist_db) = codex_databases(row.account);
     let db_path = if oc { &oc_db } else { &hist_db };
     let con = open_ro(db_path)?;
     con.execute_batch("PRAGMA query_only=ON; BEGIN")?;
@@ -1736,4 +1709,65 @@ pub fn work(row: &Chat, body: &Value, all: &[Chat]) -> Result<Value> {
         "commands": page,
         "more": more,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_state_is_separate_from_agent_description() {
+        let mut row = Chat {
+            extra: "open".into(),
+            ..Default::default()
+        };
+        assert_eq!(chat_status(&row), "");
+        row.opened = true;
+        assert_eq!(chat_status(&row), "open");
+        row.busy = true;
+        assert_eq!(chat_status(&row), "busy");
+    }
+
+    #[test]
+    fn duplicate_thread_ids_have_separate_worker_counts_per_profile() {
+        let mut rows = Vec::new();
+        for account in [Account::A, Account::B] {
+            for (id, parent) in [("root", ""), ("child", "root")] {
+                rows.push(Chat {
+                    account,
+                    kind: "codex".into(),
+                    id: id.into(),
+                    parent: parent.into(),
+                    busy: account == Account::B && id == "child",
+                    ..Default::default()
+                });
+            }
+        }
+        let list = listing(&rows).unwrap();
+        assert_eq!(list[0]["account"], "A");
+        assert_eq!(list[0]["workers"], 0);
+        assert_eq!(list[2]["account"], "B");
+        assert_eq!(list[2]["workers"], 1);
+    }
+
+    #[test]
+    fn codex_children_are_resumable_and_counted_as_workers() {
+        let root = Chat {
+            kind: "codex".into(),
+            id: "root".into(),
+            ..Default::default()
+        };
+        let child = Chat {
+            kind: "codex".into(),
+            id: "leaf".into(),
+            parent: root.id.clone(),
+            busy: true,
+            ..Default::default()
+        };
+        let rows = [root, child];
+        let list = listing(&rows).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 2);
+        assert_eq!(list[0]["workers"], 1);
+        assert_eq!(list[1]["workers"], 0);
+    }
 }

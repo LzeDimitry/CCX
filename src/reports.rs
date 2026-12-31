@@ -1,5 +1,6 @@
 //! Local, read-only reports mode for CCX. No network requests and no transcript logging.
 
+use crate::accounts::Account;
 use crate::assistant::mask;
 use crate::catalog::{self, Chat};
 use anyhow::{Result, bail};
@@ -296,8 +297,12 @@ fn fmt_time(ts: i64) -> String {
         })
         .unwrap_or_default()
 }
-fn key(c: &Chat) -> (String, String) {
-    (c.kind.clone(), c.id.clone())
+type ChatKey = (String, String, Account);
+fn key(c: &Chat) -> ChatKey {
+    (c.kind.clone(), c.id.clone(), c.account)
+}
+fn account_from_str(s: Option<&str>) -> Account {
+    s.and_then(Account::parse).unwrap_or_default()
 }
 fn title(c: &Chat) -> &str {
     let t = c.title.trim();
@@ -327,9 +332,18 @@ fn source_name(k: &str) -> &'static str {
     if k == "codex" { "Codex" } else { "OpenCode" }
 }
 fn pairs_json(chats: &[Chat]) -> Vec<Value> {
-    chats.iter().map(|c| json!([c.kind, c.id])).collect()
+    chats
+        .iter()
+        .map(|c| {
+            if c.account == Account::A {
+                json!([c.kind, c.id])
+            } else {
+                json!([c.kind, c.id, c.account.label()])
+            }
+        })
+        .collect()
 }
-fn pairs_from_value(v: &Value) -> Vec<(String, String)> {
+fn pairs_from_value(v: &Value) -> Vec<ChatKey> {
     v.as_array()
         .map(|a| {
             a.iter()
@@ -338,6 +352,7 @@ fn pairs_from_value(v: &Value) -> Vec<(String, String)> {
                     Some((
                         a.first()?.as_str()?.to_string(),
                         a.get(1)?.as_str()?.to_string(),
+                        account_from_str(a.get(2).and_then(Value::as_str)),
                     ))
                 })
                 .collect()
@@ -381,6 +396,7 @@ fn direction(q: &str) -> Option<&'static str> {
 
 struct Dbs {
     codex: Option<Connection>,
+    others: HashMap<Account, Connection>,
     opencode: Option<Connection>,
 }
 fn ro(path: &Path) -> Option<Connection> {
@@ -402,17 +418,43 @@ fn has_table(c: &Connection, name: &str) -> bool {
 fn stamp(t: i64) -> i64 {
     if t > 1_000_000_000_000 { t / 1000 } else { t }
 }
+fn codex_db(path: &Path) -> Option<Connection> {
+    ro(path).filter(|db| has_table(db, "thread_turns"))
+}
 impl Dbs {
     fn open() -> Self {
-        let (_, b, c) = catalog::paths();
-        let codex = ro(&b).filter(|db| has_table(db, "thread_turns"));
-        let opencode =
-            ro(&c).filter(|db| has_table(db, "session_message") && has_table(db, "session_v2"));
-        Dbs { codex, opencode }
+        let (_, history, opencode) = catalog::paths();
+        let mut db = Self::open_at(&history, None, &opencode);
+        for a in Account::ALL.into_iter().skip(1) {
+            if a.available()
+                && let Some(conn) = codex_db(&a.home().join("thread_history_1.sqlite"))
+            {
+                db.others.insert(a, conn);
+            }
+        }
+        db
+    }
+    fn open_at(history: &Path, history_b: Option<&Path>, opencode: &Path) -> Self {
+        let opencode = ro(opencode)
+            .filter(|db| has_table(db, "session_message") && has_table(db, "session_v2"));
+        Dbs {
+            codex: codex_db(history),
+            others: history_b
+                .and_then(codex_db)
+                .map(|db| (Account::B, db))
+                .into_iter()
+                .collect(),
+            opencode,
+        }
     }
     fn outcome(&self, chat: &Chat) -> (String, Option<i64>) {
         let hit: Option<(Option<String>, Option<i64>, Option<String>)> = if chat.kind == "codex" {
-            self.codex.as_ref().and_then(|db| {
+            let db = if chat.account == Account::A {
+                self.codex.as_ref()
+            } else {
+                self.others.get(&chat.account)
+            };
+            db.and_then(|db| {
                 let mut st = db.prepare("SELECT status, completed_at FROM thread_turns WHERE thread_id=?1 ORDER BY rollout_ordinal DESC LIMIT 1").ok()?;
                 st.query_row(params![chat.id], |r| Ok((r.get(0)?, r.get(1)?, None))).ok()
             })
@@ -452,7 +494,12 @@ impl Dbs {
     fn records(&self, chat: &Chat, limit: i64) -> Vec<(i64, String)> {
         let mut out = Vec::new();
         if chat.kind == "codex" {
-            let Some(db) = &self.codex else {
+            let db = if chat.account == Account::A {
+                self.codex.as_ref()
+            } else {
+                self.others.get(&chat.account)
+            };
+            let Some(db) = db else {
                 return out;
             };
             let Ok(mut st) = db.prepare(CODEX_SQL) else {
@@ -766,14 +813,14 @@ fn analyze(selected: &[Chat], all: &[Chat], cancel: &AtomicBool) -> Result<Vec<I
     stop(cancel)?;
     let dbs = Dbs::open();
     let mut pool = all.to_vec();
-    let mut seen: HashSet<(String, String)> = all.iter().map(key).collect();
+    let mut seen: HashSet<ChatKey> = all.iter().map(key).collect();
     for c in selected {
         if seen.insert(key(c)) {
             pool.push(c.clone());
         }
     }
-    let mut states: HashMap<(String, String), String> = HashMap::new();
-    let mut times: HashMap<(String, String), i64> = HashMap::new();
+    let mut states: HashMap<ChatKey, String> = HashMap::new();
+    let mut times: HashMap<ChatKey, i64> = HashMap::new();
     for c in &pool {
         stop(cancel)?;
         let k = key(c);
@@ -1200,6 +1247,9 @@ fn item_json(it: &Item) -> Value {
     let mut m = Map::new();
     m.insert("kind".into(), json!(it.chat.kind));
     m.insert("id".into(), json!(it.chat.id));
+    if it.chat.account != Account::A {
+        m.insert("account".into(), json!(it.chat.account.label()));
+    }
     m.insert("title".into(), json!(it.chat.title));
     m.insert("model".into(), json!(it.chat.model));
     m.insert(
@@ -1532,22 +1582,23 @@ fn nav_page(rep: &Value, page: usize, rows: &[Chat], cancel: &AtomicBool) -> Res
         report,
     })
 }
-fn chats_from_pairs(pairs: &[(String, String)], rows: &[Chat], rep: Option<&Value>) -> Vec<Chat> {
-    let map: HashMap<(String, String), &Chat> = rows.iter().map(|c| (key(c), c)).collect();
+fn chats_from_pairs(pairs: &[ChatKey], rows: &[Chat], rep: Option<&Value>) -> Vec<Chat> {
+    let map: HashMap<ChatKey, &Chat> = rows.iter().map(|c| (key(c), c)).collect();
     pairs
         .iter()
-        .filter_map(|(k, id)| {
-            if let Some(c) = map.get(&(k.clone(), id.clone())) {
+        .filter_map(|k| {
+            if let Some(c) = map.get(k) {
                 return Some((*c).clone());
             }
             let items = rep?.get("items")?.as_array()?;
             let it = items.iter().find(|v| {
-                v.get("kind").and_then(Value::as_str) == Some(k)
-                    && v.get("id").and_then(Value::as_str) == Some(id)
+                v.get("kind").and_then(Value::as_str) == Some(k.0.as_str())
+                    && v.get("id").and_then(Value::as_str) == Some(k.1.as_str())
+                    && account_from_str(v.get("account").and_then(Value::as_str)) == k.2
             })?;
             Some(Chat {
-                kind: k.clone(),
-                id: id.clone(),
+                kind: k.0.clone(),
+                id: k.1.clone(),
                 title: it.get("title").and_then(Value::as_str).unwrap_or("").into(),
                 detail: String::new(),
                 model: it.get("model").and_then(Value::as_str).unwrap_or("").into(),
@@ -1555,7 +1606,9 @@ fn chats_from_pairs(pairs: &[(String, String)], rows: &[Chat], rep: Option<&Valu
                 updated: it.get("updated").and_then(Value::as_i64).unwrap_or(0),
                 busy: it.get("active").and_then(Value::as_bool).unwrap_or(false),
                 child: it.get("child").and_then(Value::as_bool).unwrap_or(false),
+                opened: false,
                 parent: String::new(),
+                account: k.2,
             })
         })
         .collect()
@@ -2069,5 +2122,127 @@ mod tests {
         assert_eq!(c["report"]["total"], 30);
         assert_eq!(c["group"], a["group"]);
         assert!(respond("Список чатів", &rows, &Value::Null, &AtomicBool::new(true)).is_err());
+    }
+    #[test]
+    fn report_keys_and_pairs_separate_accounts_and_keep_a_shape() {
+        let a = Chat {
+            kind: "codex".into(),
+            id: "same".into(),
+            title: "A".into(),
+            updated: 1,
+            ..Default::default()
+        };
+        let b = Chat {
+            kind: "codex".into(),
+            id: "same".into(),
+            title: "B".into(),
+            updated: 2,
+            account: Account::B,
+            ..Default::default()
+        };
+        assert_ne!(key(&a), key(&b));
+        let pairs = pairs_json(&[a.clone(), b.clone()]);
+        assert_eq!(pairs[0], json!(["codex", "same"]));
+        assert_eq!(pairs[1], json!(["codex", "same", "B"]));
+        let decoded = pairs_from_value(&Value::Array(pairs));
+        assert_eq!(decoded, vec![key(&a), key(&b)]);
+        assert_eq!(pairs_from_value(&json!([["codex", "same"]])), vec![key(&a)]);
+        let got = chats_from_pairs(&decoded, &[a.clone(), b.clone()], None);
+        assert_eq!(got, vec![a.clone(), b.clone()]);
+
+        let item = |chat: &Chat| Item {
+            chat: chat.clone(),
+            state: "answered".into(),
+            answer: None,
+            answered_at: None,
+            later: None,
+        };
+        let a_item = item_json(&item(&a));
+        let b_item = item_json(&item(&b));
+        assert!(a_item.get("account").is_none());
+        assert_eq!(b_item["account"], "B");
+        let rep = json!({"items": [a_item, b_item]});
+        let fallback = chats_from_pairs(&decoded, &[], Some(&rep));
+        assert_eq!(fallback, vec![a, b]);
+    }
+    fn test_codex_db(path: &Path, sql: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        Connection::open(path).unwrap().execute_batch(sql).unwrap();
+    }
+    #[test]
+    fn report_dbs_route_codex_by_account_and_fail_closed_without_b() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let a_path = root.join("a-history.sqlite");
+        let b_path = root.join("b-history.sqlite");
+        let op = root.join("opencode.db");
+        test_codex_db(
+            &a_path,
+            r#"
+            CREATE TABLE thread_turns (
+                thread_id TEXT, rollout_ordinal INTEGER, status TEXT, completed_at INTEGER,
+                turn_id TEXT, final_agent_item_id TEXT
+            );
+            CREATE TABLE thread_items (
+                thread_id TEXT, turn_id TEXT, item_id TEXT, item_type TEXT, item_json TEXT
+            );
+            INSERT INTO thread_turns VALUES ('same', 1, 'completed', 1000, 't-a', 'i-a');
+            INSERT INTO thread_items VALUES ('same', 't-a', 'i-a', 'agentMessage',
+                '{"text":"answer A","phase":"final_answer"}');
+            "#,
+        );
+        test_codex_db(
+            &b_path,
+            r#"
+            CREATE TABLE thread_turns (
+                thread_id TEXT, rollout_ordinal INTEGER, status TEXT, completed_at INTEGER,
+                turn_id TEXT, final_agent_item_id TEXT
+            );
+            CREATE TABLE thread_items (
+                thread_id TEXT, turn_id TEXT, item_id TEXT, item_type TEXT, item_json TEXT
+            );
+            INSERT INTO thread_turns VALUES ('same', 1, 'interrupted', 2000, 't-b', 'i-b');
+            INSERT INTO thread_turns VALUES ('b-answer', 1, 'completed', 2000, 't-b2', 'i-b2');
+            INSERT INTO thread_items VALUES ('b-answer', 't-b2', 'i-b2', 'agentMessage',
+                '{"text":"answer B","phase":"final_answer"}');
+            "#,
+        );
+        let dbs = Dbs::open_at(&a_path, Some(&b_path), &op);
+        let a = Chat {
+            kind: "codex".into(),
+            id: "same".into(),
+            ..Default::default()
+        };
+        let b = Chat {
+            kind: "codex".into(),
+            id: "same".into(),
+            account: Account::B,
+            ..Default::default()
+        };
+        assert_eq!(dbs.outcome(&a), ("answered".into(), Some(1000)));
+        assert_eq!(dbs.outcome(&b), ("interrupted".into(), Some(2000)));
+        assert_eq!(dbs.records(&a, 3), vec![(1000, "answer A".into())]);
+        assert!(dbs.records(&b, 3).is_empty());
+        let b_answer = Chat {
+            kind: "codex".into(),
+            id: "b-answer".into(),
+            account: Account::B,
+            ..Default::default()
+        };
+        assert_eq!(dbs.outcome(&b_answer), ("answered".into(), Some(2000)));
+        assert_eq!(dbs.records(&b_answer, 3), vec![(2000, "answer B".into())]);
+
+        let missing_b = root.join("missing-b.sqlite");
+        let no_b = Dbs::open_at(&a_path, None, &op);
+        assert_eq!(no_b.outcome(&b), ("unknown".into(), None));
+        assert!(no_b.records(&b, 3).is_empty());
+        assert_eq!(no_b.outcome(&a), ("answered".into(), Some(1000)));
+        let absent_b = Dbs::open_at(&a_path, Some(&missing_b), &op);
+        assert_eq!(absent_b.outcome(&b), ("unknown".into(), None));
+        assert!(absent_b.records(&b, 3).is_empty());
+        assert!(!missing_b.exists());
+        assert!(!op.exists());
     }
 }

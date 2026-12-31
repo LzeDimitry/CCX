@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
+use crate::accounts::Account;
 use crate::catalog::{self, Chat};
 
 const PICK_FOLDER: &str = "Вибери папку зі списку.";
@@ -44,7 +45,13 @@ type BusyMarker = Option<Option<i64>>;
 /// A new chat is addressed by `id = None` and `folder = Some(...)`; the folder
 /// must come from the catalog and be an existing directory. Continuing an
 /// existing chat uses `id = Some(...)` and `folder = None`.
-pub fn send(kind: &str, id: Option<&str>, text: &str, folder: Option<&str>) -> Result<String> {
+pub fn send(
+    account: Account,
+    kind: &str,
+    id: Option<&str>,
+    text: &str,
+    folder: Option<&str>,
+) -> Result<String> {
     if !matches!(kind, "opencode" | "codex") {
         bail!("Невідомий тип чату.");
     }
@@ -57,13 +64,16 @@ pub fn send(kind: &str, id: Option<&str>, text: &str, folder: Option<&str>) -> R
     };
 
     if let Some(folder) = create_folder {
-        let rows = catalog::load();
+        let rows: Vec<_> = catalog::load_desktop()
+            .into_iter()
+            .filter(|r| r.kind != "codex" || !r.account.detached())
+            .collect();
         let home = crate::home();
         let path = resolve_workspace(folder, &rows, &home)?;
         let directory = path.to_str().ok_or_else(|| anyhow!(UNAVAILABLE_FOLDER))?;
         match kind {
             "opencode" => opencode_deliver(None, text, Some(directory)),
-            _ => codex_deliver(None, text, Some(directory)),
+            _ => codex_deliver(account, None, text, Some(directory)),
         }
     } else {
         let session = match id {
@@ -72,19 +82,25 @@ pub fn send(kind: &str, id: Option<&str>, text: &str, folder: Option<&str>) -> R
         };
         match kind {
             "opencode" => opencode_deliver(Some(session), text, None),
-            _ => codex_deliver(Some(session), text, None),
+            _ => codex_deliver(account, Some(session), text, None),
         }
     }
 }
 
 /// Stop the current turn only if it is still the one identified by `expected`.
-pub fn interrupt(kind: &str, id: &str, expected: &str) -> Result<()> {
+pub fn interrupt(
+    account: Account,
+    kind: &str,
+    id: &str,
+    expected: &str,
+    replacement: Option<&str>,
+) -> Result<bool> {
     if id.is_empty() {
         bail!("Не вказано чат.");
     }
     match kind {
-        "opencode" => opencode_interrupt(id, expected),
-        "codex" => codex_interrupt(id, expected),
+        "opencode" => opencode_interrupt(id, expected, replacement),
+        "codex" => codex_interrupt(account, id, expected, replacement),
         _ => bail!("Невідомий тип чату."),
     }
 }
@@ -95,7 +111,7 @@ pub fn start() -> Result<()> {
     if start_opencode().is_err() {
         failed.push("opencode");
     }
-    if start_codex().is_err() {
+    if start_codex(Account::A).is_err() {
         failed.push("codex");
     }
     if failed.is_empty() {
@@ -352,7 +368,7 @@ fn opencode_once(
 }
 
 fn opencode_busy_marker(session: &str) -> Result<BusyMarker> {
-    let path = crate::home().join(".local/share/opencode/opencode.db");
+    let (_, _, path) = catalog::paths();
     let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|_| anyhow!("Не вдалося перевірити стан OpenCode."))?;
     connection
@@ -369,15 +385,10 @@ fn opencode_busy_marker(session: &str) -> Result<BusyMarker> {
 }
 
 fn busy_matches(marker: &BusyMarker, expected: &str) -> bool {
-    match marker {
-        Some(value) => {
-            value.map_or_else(|| "None".to_owned(), |value| value.to_string()) == expected
-        }
-        None => false,
-    }
+    matches!(marker,Some(Some(time)) if *time>0 && time.to_string()==expected)
 }
 
-fn opencode_interrupt(session: &str, expected: &str) -> Result<()> {
+fn opencode_interrupt(session: &str, expected: &str, replacement: Option<&str>) -> Result<bool> {
     if !valid_opencode_id(session) {
         bail!("Невідомий формат чату OpenCode.");
     }
@@ -398,10 +409,24 @@ fn opencode_interrupt(session: &str, expected: &str) -> Result<()> {
     let body: Value = response
         .json()
         .map_err(|_| anyhow!("OpenCode не підтвердив зупинку."))?;
-    if body.get("interrupted").is_none() {
-        bail!("OpenCode не підтвердив зупинку.");
+    let interrupted = body["interrupted"]
+        .as_bool()
+        .ok_or_else(|| anyhow!("OpenCode не підтвердив зупинку."))?;
+    // The interrupt suspended the session. Steer immediately without draining the existing queue.
+    if let Some(text) = replacement {
+        let sent = client
+            .post(format!("{url}/api/session/{session}/prompt"))
+            .basic_auth("opencode", Some(password.as_str()))
+            .json(&json!({"text":text,"delivery":"steer","resume":true}))
+            .send()
+            .ok()
+            .filter(|r| r.status() == StatusCode::OK)
+            .and_then(|r| r.json::<Value>().ok());
+        if !sent.is_some_and(|v| v["data"]["sessionID"] == session) {
+            bail!("OpenCode не підтвердив нове повідомлення. Перевір чат.");
+        }
     }
-    Ok(())
+    Ok(interrupted)
 }
 
 enum CommandOutcome {
@@ -415,8 +440,12 @@ fn run_command(
     capture_stdout: bool,
     cwd: Option<&Path>,
     timeout: Duration,
+    profile: Option<Account>,
 ) -> io::Result<CommandOutcome> {
     let mut command = Command::new(program);
+    if let Some(account) = profile {
+        crate::session::apply_profile_env(&mut command, account, Some(&account.home()));
+    }
     command
         .args(args)
         .stdin(Stdio::null())
@@ -486,6 +515,7 @@ fn start_opencode() -> Result<()> {
         false,
         None,
         SERVICE_TIMEOUT,
+        None,
     )? {
         CommandOutcome::Exited { success: true, .. } => Ok(()),
         _ => bail!("opencode service start failed"),
@@ -501,6 +531,7 @@ fn restart_opencode() -> Result<()> {
             false,
             Some(&home),
             OPENCODE_RESTART_TIMEOUT,
+            None,
         ),
         Ok(CommandOutcome::Exited { success: true, .. })
     );
@@ -510,13 +541,14 @@ fn restart_opencode() -> Result<()> {
     Ok(())
 }
 
-fn start_codex() -> Result<()> {
+fn start_codex(account: Account) -> Result<()> {
     let running = match run_command(
         "codex",
         &["app-server", "daemon", "version"],
         true,
         None,
         SERVICE_TIMEOUT,
+        Some(account),
     )? {
         CommandOutcome::Exited {
             success: true,
@@ -542,6 +574,7 @@ fn start_codex() -> Result<()> {
         false,
         None,
         SERVICE_TIMEOUT,
+        Some(account),
     )? {
         CommandOutcome::Exited { success: true, .. } => Ok(()),
         _ => bail!("codex app-server daemon start failed"),
@@ -555,10 +588,27 @@ struct CodexSession {
 }
 
 impl CodexSession {
-    fn open(deadline: Instant) -> Result<Self> {
-        let path = crate::home().join(".codex/app-server-control/app-server-control.sock");
-        let stream = UnixStream::connect(path)
-            .map_err(|_| anyhow!("Codex недоступний. Запусти локальний сервіс."))?;
+    fn open(account: Account, deadline: Instant, start: bool) -> Result<Self> {
+        if !account.available() || account.detached() {
+            bail!("Профіль недоступний")
+        }
+        let path = account
+            .home()
+            .join("app-server-control/app-server-control.sock");
+        // Start only the chosen profile, before any RPC has been submitted.
+        let stream = match UnixStream::connect(&path) {
+            Err(err)
+                if start
+                    && matches!(
+                        err.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                    ) =>
+            {
+                start_codex(account)?;
+                UnixStream::connect(&path)?
+            }
+            result => result?,
+        };
         configure_timeout(&stream, deadline, TimeoutKind::Both)?;
         let (socket, _) = tungstenite::client("ws://localhost/", stream)
             .map_err(|_| anyhow!("Не вдалося підключитися до Codex"))?;
@@ -709,12 +759,17 @@ fn check_turn_status(page: &Value, expected: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("Codex повернув неочікувану відповідь."))
 }
 
-fn codex_deliver(id: Option<&str>, text: &str, folder: Option<&str>) -> Result<String> {
+fn codex_deliver(
+    account: Account,
+    id: Option<&str>,
+    text: &str,
+    folder: Option<&str>,
+) -> Result<String> {
     let _guard = CODEX_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let deadline = Instant::now() + CODEX_SESSION_TIMEOUT;
-    let mut session = CodexSession::open(deadline)?;
+    let mut session = CodexSession::open(account, deadline, true)?;
 
     let thread = if let Some(folder) = folder {
         let result = session.rpc("thread/start", json!({"cwd": folder}))?;
@@ -743,25 +798,36 @@ fn codex_deliver(id: Option<&str>, text: &str, folder: Option<&str>) -> Result<S
         thread.to_owned()
     };
 
-    session.rpc(
-        "turn/start",
-        json!({
-            "threadId": thread,
-            "input": [{"type": "text", "text": text, "text_elements": []}],
-        }),
-    )?;
+    start_turn(&mut session, &thread, text)?;
     session.close();
     Ok(thread)
 }
 
-fn codex_interrupt(session: &str, expected: &str) -> Result<()> {
+fn start_turn(connection: &mut CodexSession, thread: &str, text: &str) -> Result<()> {
+    connection.rpc(
+        "turn/start",
+        json!({
+            "threadId": thread,
+            "input":[{"type":"text","text":text,"text_elements":[]}]
+        }),
+    )?;
+    Ok(())
+}
+
+fn codex_interrupt(
+    account: Account,
+    session: &str,
+    expected: &str,
+    replacement: Option<&str>,
+) -> Result<bool> {
     let _guard = CODEX_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let deadline = Instant::now() + CODEX_SESSION_TIMEOUT;
-    let mut connection = CodexSession::open(deadline)?;
+    let mut connection = CodexSession::open(account, deadline, false)?;
 
-    if connection.latest_turn_status(session, expected)? == "inProgress" {
+    let interrupted = connection.latest_turn_status(session, expected)? == "inProgress";
+    if interrupted {
         connection.rpc(
             "turn/interrupt",
             json!({"threadId": session, "turnId": expected}),
@@ -779,8 +845,11 @@ fn codex_interrupt(session: &str, expected: &str) -> Result<()> {
             bail!("Codex ще зупиняється. Нове повідомлення не надіслано.");
         }
     }
+    if let Some(text) = replacement {
+        start_turn(&mut connection, session, text)?;
+    }
     connection.close();
-    Ok(())
+    Ok(interrupted)
 }
 
 #[cfg(test)]
@@ -884,7 +953,7 @@ mod tests {
 
         assert!(busy_matches(&busy, "1700000000000"));
         assert!(!busy_matches(&busy, "1700000000001"));
-        assert!(busy_matches(&idle, "None"));
+        assert!(!busy_matches(&idle, "None"));
         assert!(!busy_matches(&missing, "None"));
         assert!(!busy_matches(&busy, ""));
     }

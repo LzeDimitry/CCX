@@ -51,6 +51,9 @@ struct Stream {
 }
 
 impl Live {
+    pub(crate) fn invalidate(&self) {
+        lock(self).checked = None;
+    }
     pub async fn watch(self: &Arc<Self>, sid: &str) {
         let mut inner = lock(self);
         inner
@@ -63,7 +66,7 @@ impl Live {
     }
 
     pub async fn snapshot(&self, sid: &str) -> Value {
-        let active = running(self, sid).await;
+        let active = active_sessions(self).await.map(|ids| ids.contains(sid));
         let wait = if active == Some(true) {
             waiting(sid).await
         } else {
@@ -146,7 +149,7 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-async fn running(live: &Live, sid: &str) -> Option<bool> {
+pub(crate) async fn active_sessions(live: &Live) -> Option<HashSet<String>> {
     let _refresh = live.refresh.lock().await;
     let fresh = {
         let inner = lock(live);
@@ -172,7 +175,7 @@ async fn running(live: &Live, sid: &str) -> Option<bool> {
         inner.checked = Some(Instant::now());
     }
     let inner = lock(live);
-    inner.active.as_ref().map(|active| active.contains(sid))
+    inner.active.clone()
 }
 
 async fn waiting(sid: &str) -> &'static str {

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="360" viewBox="0 0 1080 360" role="img" aria-labelledby="title">
+<title id="title">CCX · Codex + OpenCode · Terminal workspace</title>
+<defs>
+ <linearGradient id="ink"><stop stop-color="#55f8ff"/><stop offset=".5" stop-color="#be95ff"/><stop offset="1" stop-color="#ff53b1"/></linearGradient>
+ <radialGradient id="sky" cx=".72" cy=".5" r=".7"><stop stop-color="#341858"/><stop offset="1" stop-color="#070615"/></radialGradient>
+ <pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.7" fill="white"/></pattern>
+ <mask id="screen"><rect width="1080" height="360" fill="url(#dots)"/></mask>
+ <clipPath id="planet"><circle cx="789" cy="178" r="128"/></clipPath>
+</defs>
+<rect width="1080" height="360" rx="20" fill="url(#sky)"/>
+<g stroke="url(#ink)" fill="none">
+ <g transform="rotate(-19 789 178)">
+ <ellipse cx="789" cy="178" rx="305" ry="63" opacity=".5" stroke-dasharray="3 6"/>
+ <ellipse cx="789" cy="178" rx="259" ry="47"/>
+ <circle cx="530" cy="178" r="5" fill="#58fcff"/><circle cx="1048" cy="178" r="7" fill="#ff56b8"/>
+ </g>
+ <circle cx="789" cy="178" r="128" fill="#100926"/>
+ <g clip-path="url(#planet)" mask="url(#screen)" stroke-width="10">
+<path d="M630 22 q90 0.0 165 0 t165 0"/>
+<path d="M630 34 q90 22.7 165 0 t165 0"/>
+<path d="M630 46 q90 42.9 165 0 t165 0"/>
+<path d="M630 58 q90 58.5 165 0 t165 0"/>
+<path d="M630 70 q90 67.8 165 0 t165 0"/>
+<path d="M630 82 q90 69.8 165 0 t165 0"/>
+<path d="M630 94 q90 64.2 165 0 t165 0"/>
+<path d="M630 106 q90 51.7 165 0 t165 0"/>
+<path d="M630 118 q90 33.7 165 0 t165 0"/>
+<path d="M630 130 q90 12.0 165 0 t165 0"/>
+<path d="M630 142 q90 -11.0 165 0 t165 0"/>
+<path d="M630 154 q90 -32.8 165 0 t165 0"/>
+<path d="M630 166 q90 -51.1 165 0 t165 0"/>
+<path d="M630 178 q90 -63.8 165 0 t165 0"/>
+<path d="M630 190 q90 -69.7 165 0 t165 0"/>
+<path d="M630 202 q90 -68.0 165 0 t165 0"/>
+<path d="M630 214 q90 -59.0 165 0 t165 0"/>
+<path d="M630 226 q90 -43.6 165 0 t165 0"/>
+<path d="M630 238 q90 -23.6 165 0 t165 0"/>
+<path d="M630 250 q90 -0.9 165 0 t165 0"/>
+<path d="M630 262 q90 21.8 165 0 t165 0"/>
+<path d="M630 274 q90 42.2 165 0 t165 0"/>
+<path d="M630 286 q90 58.0 165 0 t165 0"/>
+<path d="M630 298 q90 67.6 165 0 t165 0"/>
+<path d="M630 310 q90 69.8 165 0 t165 0"/>
+<path d="M630 322 q90 64.6 165 0 t165 0"/>
+ </g>
+ <path d="M544 263 Q600 322 882 198 T1034 94" stroke-width="2"/>
+ <path d="M68 110H162 M68 110V204H162 M193 110H287 M193 110V204H287 M318 110L412 204 M318 204L412 110" stroke-width="25"/>
+</g>
+<g font-family="monospace" font-size="16" letter-spacing="3">
+ <text x="56" y="56" fill="#b19dcd">01 / TERMINAL WORKSPACE</text>
+ <text x="56" y="268" fill="#ecdefe" font-size="26">Codex + OpenCode</text>
+ <text x="56" y="310" fill="#68efff">❯ ccx <tspan fill="#ff61ba">█</tspan></text>
+ <text x="928" y="323" fill="#c79ce8">LINUX</text>
+</g></svg>

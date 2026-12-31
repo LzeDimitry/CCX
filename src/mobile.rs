@@ -1,9 +1,6 @@
 //! HTTP boundary for the optional private mobile client. Only registered peers
 //! on the pinned Tailscale interface pass the gate, including for static assets.
-use crate::{
-    catalog::{Chat, load},
-    delivery, home, mobiledata,
-};
+use crate::{accounts::Account, catalog::Chat, delivery, home, mobiledata};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
@@ -151,11 +148,12 @@ impl Access {
         Ok(())
     }
 }
+type ChatKey = (String, Account, String);
 #[derive(Default)]
 struct Requests {
-    seen: HashMap<String, (Instant, Option<V>)>,
-    sending: HashSet<(String, String)>,
-    pending: HashMap<(String, String), (Instant, Chat)>,
+    seen: HashMap<(Account, String), (Instant, Option<V>)>,
+    sending: HashSet<ChatKey>,
+    pending: HashMap<ChatKey, (Instant, Chat)>,
 }
 type Shared = Arc<Server>;
 struct Server {
@@ -171,13 +169,26 @@ impl Server {
             .as_ref()
             .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(2))
         {
-            let rows = tokio::task::spawn_blocking(load).await?;
+            let (rows, active) = tokio::join!(
+                tokio::task::spawn_blocking(crate::session::desktop_chats),
+                crate::live::active_sessions(&self.live)
+            );
+            let mut rows = rows?;
+            if let Some(active) = active {
+                for row in rows.iter_mut().filter(|r| r.kind == "opencode") {
+                    let running = active.contains(&row.id);
+                    row.busy = running || (!row.child && row.busy);
+                }
+            }
             *cache = Some((Instant::now(), rows));
         }
         let mut rows = cache.as_ref().unwrap().1.clone();
         let mut lock = self.requests.lock().await;
-        lock.pending.retain(|(kind, id), (t, _)| {
-            t.elapsed().as_secs() < 45 && !rows.iter().any(|r| r.kind == *kind && r.id == *id)
+        lock.pending.retain(|(kind, account, id), (t, _)| {
+            t.elapsed().as_secs() < 45
+                && !rows
+                    .iter()
+                    .any(|r| r.kind == *kind && r.account == *account && r.id == *id)
         });
         for (_, c) in lock.pending.values() {
             rows.insert(0, c.clone());
@@ -235,12 +246,55 @@ const BAD: StatusCode = StatusCode::BAD_REQUEST;
 const BUSY: StatusCode = StatusCode::CONFLICT;
 const DOWN: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
+fn visible_accounts() -> Vec<Account> {
+    Account::ALL
+        .into_iter()
+        .filter(|a| a.available() && !a.detached())
+        .collect()
+}
+
+fn parse_account(field: &V, accounts: &[Account]) -> Result<Account, StatusCode> {
+    let label = field.as_str().ok_or(BAD)?;
+    let account = Account::parse(label)
+        .filter(|a| a.label() == label)
+        .ok_or(BAD)?;
+    accounts
+        .contains(&account)
+        .then_some(account)
+        .ok_or(StatusCode::GONE)
+}
+
 async fn api(s: Shared, path: &str, mut body: V) -> Api {
     if !body.is_object() {
         return Err(BAD);
     }
-    let rows = s.catalog().await.map_err(|_| DOWN)?;
+    let accounts = visible_accounts();
+    if path == "/api/accounts" {
+        let selected = Account::selected();
+        let default = accounts
+            .iter()
+            .find(|&&a| a == selected)
+            .or_else(|| accounts.first());
+        return Ok(
+            json!({"selected":default.map(|a|a.label()),"accounts":accounts.iter().map(|a|a.label()).collect::<Vec<_>>()}),
+        );
+    }
+    if path == "/api/quota" {
+        let account = parse_account(&body["account"], &accounts)?;
+        return tokio::task::spawn_blocking(move || crate::session::quota_for(account))
+            .await
+            .map_err(|_| DOWN)?
+            .map(|q| json!({"plan":q["plan"],"windows":q["windows"]}))
+            .map_err(|_| DOWN);
+    }
+    // Enforce detachments even for pending threads and cached catalogs.
+    let mut rows = s.catalog().await.map_err(|_| DOWN)?;
+    rows.retain(|r| r.kind != "codex" || accounts.contains(&r.account));
     if path == "/api/chats" {
+        // Unversioned clients did not carry an owner on subsequent requests.
+        if body["profiles"] != true {
+            rows.retain(|r| r.kind != "codex" || r.account == Account::A);
+        }
         return tokio::task::spawn_blocking(move || mobiledata::listing(&rows))
             .await
             .map_err(|_| DOWN)?
@@ -252,6 +306,21 @@ async fn api(s: Shared, path: &str, mut body: V) -> Api {
         .ok_or(BAD)?
         .to_owned();
     let creating = path == "/api/create";
+    let copying = path == "/api/copy";
+    let account = if kind == "codex" {
+        parse_account(body.get("account").unwrap_or(&json!("A")), &accounts)?
+    } else {
+        Account::A
+    };
+    let target = if copying {
+        let target = parse_account(&body["target"], &accounts)?;
+        if target == account || kind != "codex" || body.get("text").is_some() {
+            return Err(BAD);
+        }
+        Some(target)
+    } else {
+        None
+    };
     let id = body["id"].as_str().unwrap_or_default().to_owned();
     let mut row = if creating {
         if body.get("id").is_some() {
@@ -259,6 +328,7 @@ async fn api(s: Shared, path: &str, mut body: V) -> Api {
         }
         Chat {
             kind: kind.clone(),
+            account,
             detail: folder(body["folder"].as_str().ok_or(BAD)?, &rows).ok_or(BAD)?,
             ..Chat::default()
         }
@@ -267,7 +337,9 @@ async fn api(s: Shared, path: &str, mut body: V) -> Api {
             return Err(BAD);
         }
         rows.iter()
-            .find(|c| !mobiledata::is_child(c) && c.kind == kind && c.id == id)
+            .find(|c| {
+                !mobiledata::is_child(c) && c.kind == kind && c.account == account && c.id == id
+            })
             .cloned()
             .ok_or(StatusCode::NOT_FOUND)?
     };
@@ -312,7 +384,7 @@ async fn api(s: Shared, path: &str, mut body: V) -> Api {
         .map_err(|_| DOWN);
     }
     let stop = path == "/api/interrupt";
-    if !creating && !stop && path != "/api/send" {
+    if !creating && !copying && !stop && path != "/api/send" {
         return Err(StatusCode::NOT_FOUND);
     }
     let nonce = body["nonce"]
@@ -324,8 +396,10 @@ async fn api(s: Shared, path: &str, mut body: V) -> Api {
         })
         .ok_or(BAD)?
         .to_owned();
+    let nonce = (account, nonce);
     let text = body["text"].as_str().unwrap_or_default().to_owned();
-    if (!stop || body.get("text").is_some())
+    if !copying
+        && (!stop || body.get("text").is_some())
         && (text.trim().is_empty() || text.chars().count() > 16000)
     {
         return Err(BAD);
@@ -334,12 +408,19 @@ async fn api(s: Shared, path: &str, mut body: V) -> Api {
     if stop && (!valid(&expected) || expected.len() > 128) {
         return Err(BAD);
     }
-    let key = (kind.clone(), id.clone());
+    let key = (kind.clone(), account, id.clone());
     {
         let mut req = s.requests.lock().await;
         req.seen.retain(|_, (t, _)| t.elapsed().as_secs() < 3600);
         if let Some((_, v)) = req.seen.get(&nonce) {
-            return v.clone().filter(|_| creating).ok_or(BUSY);
+            return v
+                .clone()
+                .filter(|v| {
+                    (creating || copying)
+                        && v["kind"] == kind
+                        && v["account"] == target.unwrap_or(account).label()
+                })
+                .ok_or(BUSY);
         }
         if (kind == "codex" && row.busy && !stop) || !req.sending.insert(key.clone()) {
             return Err(BUSY);
@@ -352,11 +433,29 @@ async fn api(s: Shared, path: &str, mut body: V) -> Api {
     // Retain deduplication and release the session even if the browser disconnects.
     tokio::spawn(async move {
         let result = tokio::task::spawn_blocking(move || -> Result<_> {
+            if let Some(dest) = target {
+                if dest.detached() || account.detached() {
+                    anyhow::bail!("Profile unavailable")
+                }
+                let (copy, clipped) = crate::session::copy_chat(&row, dest)?;
+                let list = mobiledata::listing(std::slice::from_ref(&copy))?;
+                let mut response = list[0].clone();
+                response["clipped"] = json!(clipped);
+                return Ok((response, Some(copy)));
+            }
             if stop {
-                delivery::interrupt(&kind, &id, &expected)?;
+                let interrupted = delivery::interrupt(
+                    account,
+                    &kind,
+                    &id,
+                    &expected,
+                    (!text.is_empty()).then_some(text.as_str()),
+                )?;
+                return Ok((json!({"ok":true,"interrupted":interrupted}), None));
             }
             if !text.is_empty() {
                 let sid = delivery::send(
+                    account,
                     &kind,
                     (!creating).then_some(id.as_str()),
                     &text,
@@ -381,23 +480,31 @@ async fn api(s: Shared, path: &str, mut body: V) -> Api {
                     row.updated = chrono::Utc::now().timestamp();
                     row.busy = true;
                     let value = json!({
-                        "kind": kind, "id": row.id, "title": row.title,
+                        "kind": kind, "id": row.id, "title": row.title, "account": account.label(),
                         "model": row.model, "updated": row.updated, "folder": body["folder"],
                         "status": "busy"
                     });
                     return Ok((value, Some(row)));
                 }
             }
-            Ok((json!({"ok": true, "interrupted": stop}), None))
+            Ok((json!({"ok": true}), None))
         })
         .await;
+        if key.0 == "opencode" {
+            if let Ok(Ok((_, Some(chat)))) = &result {
+                s.live.watch(&chat.id).await;
+            }
+            s.live.invalidate();
+        }
         *s.rows.lock().await = None;
         let mut req = s.requests.lock().await;
         req.sending.remove(&key);
         let (value, new) = result.map_err(|_| DOWN)?.map_err(|_| BUSY)?;
         if let Some(chat) = new {
-            req.pending
-                .insert((chat.kind.clone(), chat.id.clone()), (Instant::now(), chat));
+            req.pending.insert(
+                (chat.kind.clone(), chat.account, chat.id.clone()),
+                (Instant::now(), chat),
+            );
             req.seen
                 .insert(nonce, (Instant::now(), Some(value.clone())));
         }
@@ -449,7 +556,9 @@ async fn handler(
             }
             Ok(value) => axum::Json(value).into_response(),
             Err(code) => {
-                let message = if code == BUSY {
+                let message = if code == StatusCode::GONE {
+                    "Профіль недоступний. Онови список акаунтів Codex."
+                } else if code == BUSY {
                     "Перевір стан чату перед повторною спробою."
                 } else {
                     "Запит недоступний."
@@ -517,6 +626,16 @@ pub async fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_visible_canonical_profile_labels_are_accepted() {
+        let accounts = [Account::B];
+        assert_eq!(parse_account(&json!("B"), &accounts), Ok(Account::B));
+        assert_eq!(parse_account(&json!("A"), &accounts), Err(StatusCode::GONE));
+        for bad in [json!("b"), json!("../B"), json!(""), json!(null), json!(1)] {
+            assert_eq!(parse_account(&bad, &accounts), Err(BAD));
+        }
+    }
+
     #[test]
     fn access_requires_matching_pins() {
         let pc = json!({"user":1,"id":"pc","ip":"100.64.0.1"});

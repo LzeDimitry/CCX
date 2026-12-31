@@ -153,8 +153,8 @@ th{color:#f3d4f3;background:var(--surface)}td{background:var(--veil)}tr:last-chi
 .check.done:after{content:"";display:block;position:absolute;width:4px;height:8px;left:4px;top:0;border:solid #102539;border-width:0 2px 2px 0;transform:rotate(45deg)}
 @media(max-width:370px){.msg header{flex-wrap:wrap;gap:4px}.msg time{font-size:10px}.copy-msg{font-size:11px}}
 .msg .snippet pre{white-space:pre;overflow:auto;font:13.5px/1.58 var(--mono)}
-#prefs,#createChat{position:fixed;bottom:0;top:auto;width:min(100%,560px);max-width:100%;max-height:92dvh;padding:15px var(--side) calc(18px + var(--foot));margin:auto auto 0;background:var(--base);color:var(--ink);border:1px solid var(--line);border-radius:27px 27px 0 0;overscroll-behavior:contain}
-#prefs::backdrop,#createChat::backdrop{background:#04040bbd}
+#prefs,#createChat,#profilePage,#transferPage{position:fixed;bottom:0;top:auto;width:min(100%,560px);max-width:100%;max-height:92dvh;padding:15px var(--side) calc(18px + var(--foot));margin:auto auto 0;background:var(--base);color:var(--ink);border:1px solid var(--line);border-radius:27px 27px 0 0;overscroll-behavior:contain}
+#prefs::backdrop,#createChat::backdrop,#profilePage::backdrop,#transferPage::backdrop{background:#04040bbd}
 .prefHead,#motion{display:flex;align-items:center;justify-content:space-between}
 .prefHead h2{font-size:24px;letter-spacing:-.8px}
 #close{margin-right:-8px}
@@ -256,12 +256,12 @@ summary::-webkit-details-marker{display:none}
 #newChat svg{stroke-width:2.4}
 #cancelCreate{margin-right:-8px;color:var(--fade)}
 #createForm label{display:block;font-size:14px;color:var(--fade);font-weight:560;margin:15px 0 7px}
-#createForm select,#firstMessage{display:block;border-radius:14px;color:var(--ink);background:var(--surface);font:inherit;font-size:16px;border:1px solid var(--line);padding:12px;width:100%;min-height:46px}
+#createForm select,#transferAccount,#firstMessage{display:block;border-radius:14px;color:var(--ink);background:var(--surface);font:inherit;font-size:16px;border:1px solid var(--line);padding:12px;width:100%;min-height:46px}
 #createForm select{white-space:nowrap;text-overflow:ellipsis}
 #firstMessage{line-height:1.45;resize:none}
 #firstMessage:focus,#createForm select:focus{border-color:var(--accent);outline:0}
 #createHint{display:block;color:var(--mint);margin-top:6px;font-size:12px}
-#submitCreate{background:var(--accent);color:var(--base);font-weight:650;width:100%;border-radius:15px;gap:9px;margin-top:16px;min-height:49px}
+#submitCreate,#transferSubmit{background:var(--accent);color:var(--base);font-weight:650;width:100%;border-radius:15px;gap:9px;margin-top:16px;min-height:49px}
 #submitCreate svg{width:19px}
 #createError:not(:empty){color:#ffaf97;font-size:14px;line-height:1.45;margin-top:10px}
 @media(pointer:coarse){body.keyboard #createChat{top:var(--offset);bottom:auto;max-height:var(--visible);margin:0 auto;border-radius:18px;padding-block:8px 14px}}
@@ -319,3 +319,36 @@ summary::-webkit-details-marker{display:none}
 .agentCard[aria-pressed=true] strong{white-space:normal;overflow-wrap:anywhere}
 #workPage .top button:focus-visible{border-radius:50%}
 @media(max-width:375px){#chatTabs{margin-inline:5px;gap:4px}#showWork{gap:4px}}
+#profileBtn{width:auto;min-width:52px;gap:4px;padding:0 11px;font-weight:650;font-size:14px;white-space:nowrap}
+#profileBtn:before{border-radius:22px}
+#profileBtn .psym{font-size:16px}
+#profileBtn[data-missing=true] .psym{color:#ff896e}
+[data-account=A]>.psym{color:#5ee7f0}[data-account=B]>.psym{color:#ff8fc7}[data-account=C]>.psym{color:#b58cff}[data-account=D]>.psym{color:#74e6d2}
+[data-account=E]>.psym{color:#ffb066}[data-account=F]>.psym{color:#6fa8ff}[data-account=G]>.psym{color:#ff6ae0}[data-account=H]>.psym{color:#b8f05a}
+#profileBtn[data-account=""] .psym{color:var(--fade)}
+#profilePage{overflow:auto}
+#profilePage #closeProfile{margin-right:-8px;color:var(--fade)}
+#profileNote{color:var(--fade);font-size:13px;line-height:1.45;margin:8px 0 14px}
+.profiles{display:grid;gap:7px}
+.profileRow{display:flex;gap:7px;min-width:0}
+.profilePick{flex:1;min-width:0;justify-content:flex-start;gap:9px;background:var(--surface);border:1.5px solid transparent;border-radius:14px;padding:0 13px;font-weight:620}
+.profilePick .psym{font-size:18px;width:20px;text-align:center;flex:none}
+.profilePick[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--tint)}
+.profileQuota{flex:none;padding:0 11px;font-size:12px;color:var(--mint);background:var(--veil);border:1px solid var(--line);border-radius:14px}
+.profileEmpty{color:var(--fade);font-size:14px;padding:10px 0}
+#profileAll{width:100%;margin-top:9px;border-radius:14px;border:1.5px solid transparent;background:var(--surface);color:var(--fade);font-size:14px;font-weight:580}
+#profileAll[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--tint)}
+#profileMissing:not(:empty){color:#ffac94;font-size:13px;line-height:1.45;margin-top:10px}
+#profileQuota{font-size:13px;line-height:1.45;color:var(--fade);margin-top:8px}
+#profileQuota p{margin:4px 0}
+#profileQuota .quotaPlan{color:var(--ink);font-weight:600}
+#profileQuota .quotaError{color:#ffac94}
+@media(max-width:370px){#profileBtn{min-width:46px;padding:0 8px;font-size:13px}}
+
+.profileMark{flex:none;font-size:12px;white-space:nowrap}
+#switchChat{gap:7px;background:var(--surface);border-radius:12px;font-size:14px;min-height:38px;padding:0 13px}
+#switchChat span{color:var(--fade);font-size:19px}
+#transferNote{color:var(--fade);line-height:1.5;font-size:15px;margin:10px 0 16px}
+#transferPage label{display:block;margin-block:8px;font-size:14px}
+#transferError:not(:empty){margin-top:10px;color:#ffac94;font-size:14px}
+@media(max-width:360px){#online{font-size:10px}.bar{padding-inline:6px}.bar .brand{width:50px}}

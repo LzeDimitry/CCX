@@ -2,14 +2,102 @@
 const $=id=>document.getElementById(id);
 const make=(tag,cls='',text='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=text;return e};
 let chats=[], tab='all', current=null, messages=[], more=false, busy=false, timer, draftMap=new Map();
-const label=r=>r.kind==='codex'?'Codex':'OpenCode';
+const label=r=>r.kind==='codex'?'Codex '+profileLabel(r.account||'A'):'OpenCode';
+// Preserve old favorites for A and OpenCode. A thread ID alone is not unique across profiles.
+const chatKey=r=>r.kind==='codex'&&r.account&&r.account!=='A'?r.account+':'+r.id:r.id;
+const chatRef=r=>r.kind==='codex'?{kind:r.kind,id:r.id,account:r.account||'A'}:{kind:r.kind,id:r.id};
+const PROFILE_SYMBOLS=['★','▲','◆','●','✚','■','☾','✿'];
+function profileSymbol(letter){return PROFILE_SYMBOLS[letter?.charCodeAt(0)-65]||'★'}
+function profileLabel(letter){return letter?profileSymbol(letter)+' '+letter:''}
+let selectedAccount='',accountList=[],accountsLoaded=false,accountError='',accountLoading=null,storedAccount=null,desktopAccount='';
+try{storedAccount=localStorage.getItem('ccx-account-v1')}catch{}
+if(storedAccount&&storedAccount!=='all')selectedAccount=storedAccount;
+function saveAccount(){try{localStorage.setItem('ccx-account-v1',selectedAccount||'all')}catch{}}
+function chooseAccount(letter){
+  if(letter==='all')letter='';
+  if(letter&&(accountsLoaded?!accountList.includes(letter):!/^[A-H]$/.test(letter)))return;
+  selectedAccount=letter||'';storedAccount=selectedAccount||'all';saveAccount();drawProfiles();renderList(true);
+}
+const profilePage=$('profilePage');
+function drawProfileBtn(){
+  const btn=$('profileBtn'),missing=Boolean(selectedAccount&&accountsLoaded&&!accountList.includes(selectedAccount));
+  btn.dataset.account=selectedAccount;btn.dataset.missing=missing?'true':'false';
+  btn.replaceChildren(make('b','psym',selectedAccount?profileSymbol(selectedAccount):'✱'),make('span','',selectedAccount?' '+selectedAccount:' Усі'));
+  btn.setAttribute('aria-label',(missing?'Профіль Codex '+profileLabel(selectedAccount)+' недоступний. ':selectedAccount?'Профіль Codex: '+profileLabel(selectedAccount)+'. ':'Профіль Codex: усі профілі. ')+'Змінити профіль');
+}
+function drawProfiles(){
+  drawProfileBtn();
+  const missing=Boolean(selectedAccount&&accountsLoaded&&!accountList.includes(selectedAccount)),list=$('profileList');
+  const rows=accountList.map(a=>{
+    const row=make('div','profileRow'),pick=make('button','profilePick');
+    pick.type='button';pick.dataset.account=a;pick.setAttribute('aria-pressed',selectedAccount===a);
+    pick.append(make('b','psym',profileSymbol(a)),make('span','','Codex '+a));
+    pick.onclick=()=>{chooseAccount(a);profilePage.close()};
+    const quota=make('button','profileQuota','Квота');
+    quota.type='button';quota.setAttribute('aria-label','Квота профілю '+profileLabel(a));
+    quota.onclick=()=>showQuota(a);
+    row.append(pick,quota);return row;
+  });
+  if(!accountList.length)list.replaceChildren(make('p','profileEmpty',accountLoading&&!accountsLoaded&&!accountError?'Завантаження профілів…':accountError?'Не вдалося завантажити профілі.':'Немає доступних профілів Codex.'));
+  else list.replaceChildren(...rows);
+  $('profileAll').setAttribute('aria-pressed',!selectedAccount);
+  $('profileMissing').textContent=missing?'Профіль '+profileLabel(selectedAccount)+' більше недоступний. Обери інший профіль.':accountError||'';
+  if($('createChat').open)fillCreateAccount();
+}
+function loadAccounts(){
+  if(!accountLoading)accountLoading=fetchAccounts().finally(()=>{accountLoading=null});
+  return accountLoading;
+}
+async function fetchAccounts(){
+  try{
+    const res=await api('accounts');
+    accountList=(Array.isArray(res?.accounts)?res.accounts:[]).filter(a=>/^[A-H]$/.test(a));
+    desktopAccount=accountList.includes(res?.selected)?res.selected:accountList[0]||'';
+    if(storedAccount===null)selectedAccount=desktopAccount;
+    accountsLoaded=true;accountError='';
+  }catch(e){accountError=e.message}
+  drawProfiles();renderList();
+}
+async function showQuota(account){
+  const box=$('profileQuota');
+  box.dataset.for=account;
+  box.textContent='Квота '+profileLabel(account)+'…';
+  try{
+    const res=await api('quota',{account}),windows=Array.isArray(res.windows)?res.windows:[];
+    if(box.dataset.for!==account)return;
+    const lines=[make('p','quotaPlan',(res.plan?res.plan+' · ':'')+profileLabel(account))];
+    for(const w of windows){
+      const used=Number(w.used),left=Number.isFinite(used)?Math.max(0,Math.min(100,Math.round(100-used))):null;
+      const reset=typeof w.reset==='number'?stamp.format(w.reset):w.reset;
+      lines.push(make('p','',(w.label||'Вікно')+': '+(left==null?'—':'залишилось '+left+'%')+(reset?' · до '+reset:'')));
+    }
+    if(!windows.length)lines.push(make('p','','Даних про квоти немає.'));
+    box.replaceChildren(...lines);
+  }catch(e){if(box.dataset.for===account)box.replaceChildren(make('p','quotaError',e.message))}
+}
+$('profileBtn').onclick=()=>{$('profileQuota').replaceChildren();profilePage.showModal();loadAccounts();drawProfiles()};
+$('closeProfile').onclick=()=>profilePage.close();
+$('profileAll').onclick=()=>{chooseAccount('');profilePage.close()};
+profilePage.onclick=e=>{if(e.target===profilePage&&e.clientY<profilePage.getBoundingClientRect().top)profilePage.close()};
+function fillCreateAccount(){
+  const codex=$('createKind').value==='codex',sel=$('createAccount');
+  $('createAccountRow').hidden=!codex;
+  if(!codex)return;
+  const desired=sel.dataset.choice||selectedAccount||desktopAccount;
+  if(sel.options.length!==accountList.length||[...sel.options].some((o,i)=>o.value!==accountList[i]))
+    sel.replaceChildren(...accountList.map(a=>new Option(profileLabel(a),a)));
+  sel.value=accountList.includes(desired)?desired:'';
+  $('submitCreate').disabled=creating||!first.value.trim()||!sel.value;
+  if(!sel.value&&accountsLoaded)$('createHint').textContent='Вибери доступний профіль Codex.';
+
+}
 function notice(text){
   $('notice').textContent=text;$('notice').hidden=false;
   clearTimeout(timer);timer=setTimeout(()=>$('notice').hidden=true,4500);
 }
 let chatVersion='',messageVersion='';
 async function api(route,body={},version=''){
-  const ac=new AbortController(), t=setTimeout(()=>ac.abort(),30000);
+  const ac=new AbortController(), t=setTimeout(()=>ac.abort(),route==='copy'?45000:30000);
   try{
     const r=await fetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json','X-CCX-Version':version},body:JSON.stringify(body),signal:ac.signal});
     const stamp=Number(r.headers.get('X-CCX-Time'));if(stamp)skew=stamp-Date.now();
@@ -84,7 +172,7 @@ function tile(node,id){
   node.style.backgroundPosition=(k%4*100/3)+'% '+(Math.floor(k/4)*100/3)+'%';
 }
 function pinState(button,row){
-  const active=stars.has(row.id);
+  const active=stars.has(chatKey(row));
   button.setAttribute('aria-pressed',active);
   button.setAttribute('aria-label',(active?'Вилучити з обраного. ':'Додати до обраного. ')+row.title);
 }
@@ -199,6 +287,10 @@ function createRow(row,index){
   const status=row.status==='busy'?', працює':row.status==='open'?', відкрито на ПК':'';
   b.setAttribute('aria-label',[row.title,label(row),name,row.folder].join(', ')+status);
   b.title=b.getAttribute('aria-label');
+  if(row.kind==='codex'){
+    const mark=make('span','profileMark');mark.dataset.account=row.account||'A';
+    mark.append(make('b','psym',profileLabel(mark.dataset.account)));desc.append(mark);
+  }
   desc.append(icon(provider[row.kind]),make('span','model',name));
   if(folder)desc.append(make('span','sep','·'),make('span','folder',folder));
   info.append(make('span','title',row.title),desc);desc.classList.add(row.kind);
@@ -213,9 +305,9 @@ function createRow(row,index){
   b.onclick=()=>openChat(row);
   pin.append(icon('star','fav'));pinState(pin,row);
   pin.onclick=()=>{
-    if(stars.has(row.id))stars.delete(row.id);else stars.add(row.id);
+    if(stars.has(chatKey(row)))stars.delete(chatKey(row));else stars.add(chatKey(row));
     pinState(pin,row);save();
-    if(stars.has(row.id)){pin.classList.add("pop");setTimeout(()=>pin.classList.remove("pop"),350)}
+    if(stars.has(chatKey(row))){pin.classList.add("pop");setTimeout(()=>pin.classList.remove("pop"),350)}
     if(favorites)renderList();
   };
   item.append(b,pin);return item;
@@ -248,7 +340,8 @@ window.addEventListener('resize',scheduleRows);
 function renderList(reset=false){
   const q=$('search').value.trim().toLowerCase();
   filtered=chats.filter(r=>(tab==='all'||tab===r.kind||(tab==='active'&&r.status))&&
-    (!favorites||stars.has(r.id))&&(!q||r.match.includes(q)));
+    (r.kind!=='codex'||!selectedAccount||r.account==null||r.account===selectedAccount)&&
+    (!favorites||stars.has(chatKey(r)))&&(!q||r.match.includes(q)));
   if(current)return;
   const hero=$('hero').offsetHeight;
   if(reset)shelf.scrollTop=Math.min(shelf.scrollTop,hero);
@@ -257,7 +350,7 @@ function renderList(reset=false){
   if(!filtered.length){
     const empty=make('div','empty'),pic=make('div','tile'),resetButton=make('button','','Показати всі розмови');
     tile(pic,'7');empty.append(pic,document.createTextNode(favorites&&!stars.size?'Торкнися зірки біля розмови, щоб зберегти її тут.':'Розмов не знайдено'));
-    resetButton.onclick=()=>{$('search').value='';favorites=false;$('saved').setAttribute('aria-pressed','false');selectTab('all')};
+    resetButton.onclick=()=>{if(selectedAccount)chooseAccount('');$('search').value='';favorites=false;$('saved').setAttribute('aria-pressed','false');selectTab('all')};
     empty.append(resetButton);list.replaceChildren(empty);
   }
   positionRows(true);
@@ -270,7 +363,7 @@ async function refresh(force=false){
   if(loading)return;
   loading=true;
   try{
-    const rows=await api('chats',{},force?'':chatVersion);
+    const rows=await api('chats',{profiles:true},force?'':chatVersion);
     $('online').textContent='Tailscale';$('online').dataset.state='online';
     if(!rows)return;
     chats=rows;
@@ -305,22 +398,24 @@ let creating=false,createNonce='';
 function createReady(){
   $('submitCreate').disabled=creating||!first.value.trim();
   $('createHint').textContent=$('createKind').value==='opencode'?'DeepSeek V4.1 Flash':'Модель із налаштувань Codex на ПК';
+  fillCreateAccount();
 }
 $('newChat').onclick=()=>{
-  $('search').blur();
+  $('search').blur();loadAccounts();
   const folders=new Set(['~']);
   for(const r of chats)if(!r.missing&&r.folder&&/^(~\/|\/)/.test(r.folder))folders.add(r.folder);
   const last=$('createFolder').value;
   $('createFolder').replaceChildren(...[...folders].map(f=>new Option(f==='~'?'Домашня папка (~)':f,f)));
   if(!first.value){
-    createNonce='';$('createError').textContent='';
+    $('createAccount').dataset.choice='';createNonce='';$('createError').textContent='';
     $('createKind').value=tab==='codex'?'codex':'opencode';
   }else if(folders.has(last))$('createFolder').value=last;
   else createNonce='';
   createReady();
   createDialog.showModal();
 };
-$('createForm').oninput=()=>{
+$('createForm').oninput=e=>{
+  if(e.target===$('createAccount'))e.target.dataset.choice=e.target.value;
   createNonce='';$('createError').textContent='';createReady();
 };
 $('cancelCreate').onclick=()=>createDialog.close();
@@ -332,17 +427,22 @@ $('createForm').onsubmit=async e=>{
   e.preventDefault();
   if(creating||!first.value.trim())return;
   const kind=$('createKind').value,folder=$('createFolder').value,text=first.value;
+  const account=kind==='codex'?$('createAccount').value:'';
+  if(kind==='codex'&&!account){$('createError').textContent='Немає доступного профілю Codex. Відкрий список профілів і онови його.';return}
   creating=true;
   if(!createNonce)createNonce=nonce();
   $('createError').textContent='';
   $('submitLabel').textContent='Створюю…';
   for(const el of e.target.elements)el.disabled=true;
   try{
-    const row=await api('create',{kind,folder,text,nonce:createNonce});
+    const request={kind,folder,text,nonce:createNonce};
+    if(kind==='codex')request.account=account;
+    const row=await api('create',request);
     row.match=[row.title,row.model,row.folder,label(row)].join(' ').toLowerCase();
-    chats=[row,...chats.filter(r=>r.id!==row.id||r.kind!==row.kind)];
+    chats=[row,...chats.filter(r=>chatKey(r)!==chatKey(row)||r.kind!==row.kind)];
     chatVersion='';first.value='';createNonce='';
     createDialog.close();
+    if(account&&selectedAccount&&account!==selectedAccount)chooseAccount(account);
     $('search').value='';favorites=false;$('saved').setAttribute('aria-pressed','false');
     selectTab(tab===kind?kind:'all');shelf.scrollTop=0;
     openChat(row);
@@ -438,7 +538,7 @@ let tick=0,pending=false;
 async function sync(mode='auto'){
   if(!current||pending&&(mode==='auto'||mode==='older'))return;
   const target=current,id=++tick;pending=true;
-  const query={id:target.id,kind:target.kind,dialog:!!target.dialog};
+  const query={...chatRef(target),dialog:!!target.dialog};
   if(mode==='auto'&&target.kind==='opencode'&&messages.length)query.since=messages.at(-1).seq;
   if(mode==='older'){
     if(messages.length>shown){shown=Math.min(shown+12,messages.length);renderMessages(mode);pending=false;return}
@@ -490,25 +590,79 @@ function openChat(row,push=true){
   foldState.clear();$('queued').hidden=true;$('queued').open=false;
   messageVersion='';current={...row};messages=[];shown=12;more=false;
   workerCount(row.workers);$('ocView').hidden=row.kind!=='opencode';selectView(false);
+  const flip=$('switchChat');
+  flip.hidden=row.kind!=='codex';
+  flip.dataset.account=row.account||'A';
+  flip.replaceChildren(make('b','psym',profileLabel(flip.dataset.account)),make('span','','⇄'));
+  flip.setAttribute('aria-label','Продовжити чат Codex '+flip.dataset.account+' в іншому профілі');
   tile($('portrait'),row.id);$('title').textContent=row.title;
   $('subtitle').textContent=[label(row),row.model].filter(Boolean).join(' · ');
   $('thinking').hidden=true;$('latest').hidden=true;
   $('status').textContent='Підключення…';$('messages').replaceChildren();$('older').hidden=true;
   $('inbox').hidden=true;$('thread').hidden=false;
-  $('draft').value=draftMap.get(row.id)||'';resize();composeState();
-  if(push)history.pushState({chat:row.id},'','#chat');
+  $('draft').value=draftMap.get(chatKey(row))||'';resize();composeState();
+  if(push)history.pushState({chat:chatKey(row)},'','#chat');
   sync('open');clearTimeout(pollTimer);pollTimer=setTimeout(poll,row.kind==='opencode'?1600:4000);
 }
+const transferPage=$('transferPage');
+let transferring=false,transferNonce='';
+$('switchChat').onclick=async()=>{
+  const source=current;
+  if(!source||source.kind!=='codex')return;
+  transferNonce='';
+  const sel=$('transferAccount');
+  $('transferError').textContent='';sel.replaceChildren();
+  $('transferSubmit').disabled=true;
+  transferPage.showModal();
+  await loadAccounts();
+  if(current!==source||!transferPage.open)return;
+  const others=accountList.filter(a=>a!==source.account);
+  sel.replaceChildren(...others.map(a=>new Option('Codex '+profileLabel(a),a)));
+  if(others.includes(selectedAccount))sel.value=selectedAccount;
+  const error=accountError||(!accountList.includes(source.account)?'Профіль цього чату недоступний.':!others.length?'Додай ще один профіль Codex на ПК.':source.status==='busy'?'Спочатку зупини запит або дочекайся відповіді.':'');
+  $('transferError').textContent=error;
+  $('transferSubmit').disabled=Boolean(error);
+};
+$('transferAccount').onchange=()=>{transferNonce=''};
+$('closeTransfer').onclick=()=>transferPage.close();
+transferPage.oncancel=e=>{if(transferring)e.preventDefault()};
+$('transferSubmit').onclick=async()=>{
+  const source=current,target=$('transferAccount').value;
+  if(transferring||!source||!target||target===source.account)return;
+  transferring=true;
+  if(!transferNonce)transferNonce=nonce();
+  for(const el of transferPage.querySelectorAll('select,button'))el.disabled=true;
+  $('transferError').textContent='Створюю копію…';
+  try{
+    const row=await api('copy',{...chatRef(source),target,nonce:transferNonce});
+    if(current!==source)return;
+    draftMap.set(chatKey(source),$('draft').value);
+    row.match=[row.title,row.model,row.folder,label(row)].join(' ').toLowerCase();
+    chats=[row,...chats.filter(r=>chatKey(r)!==chatKey(row))];chatVersion='';
+    transferPage.close();
+    chooseAccount(target);
+    $('search').value='';favorites=false;$('saved').setAttribute('aria-pressed','false');selectTab('codex');
+    history.replaceState({chat:chatKey(row)},'','#chat');
+    openChat(row,false);
+    notice(row.clipped?'Скопійовано останню частину історії':'Контекст скопійовано. Напиши наступне повідомлення.');
+  }catch(e){$('transferError').textContent=e.message}
+  finally{
+    transferring=false;
+    for(const el of transferPage.querySelectorAll('select,button'))el.disabled=false;
+  }
+};
+
 function closeChat(){
-  if(current)draftMap.set(current.id,$('draft').value);
+  if(current)draftMap.set(chatKey(current),$('draft').value);
   current=null;tick++;pending=false;$('thread').hidden=true;$('inbox').hidden=false;
   $('messages').replaceChildren();messages=[];shelf.scrollTop=savedY;
   renderList();refresh();clearTimeout(pollTimer);pollTimer=setTimeout(poll,10000);
 }
 $('back').onclick=()=>history.back();
 window.onpopstate=e=>{
-  if(workPage.open){workPage.close();history.pushState({chat:current.id},'','#chat');return}
-  const row=chats.find(r=>r.id===e.state?.chat);
+  if(transferPage.open){if(!transferring)transferPage.close();history.pushState({chat:chatKey(current)},'','#chat');return}
+  if(workPage.open){workPage.close();history.pushState({chat:chatKey(current)},'','#chat');return}
+  const row=chats.find(r=>chatKey(r)===e.state?.chat);
   if(row)openChat(row,false);else closeChat();
 };
 $('older').onclick=()=>sync('older');
@@ -533,7 +687,7 @@ async function deliver(action){
   const target=current,stop=action==='stop',interrupt=action!=='send';
   const text=stop?null:$('draft').value;
   if(busy||!target||(!stop&&!text.trim())||(interrupt&&!target.interruptId))return;
-  const request={kind:target.kind,id:target.id,nonce:nonce()};
+  const request={...chatRef(target),nonce:nonce()};
   if(!stop)request.text=text;
   if(interrupt)request.expected=target.interruptId;
   busy=true;composeState();
@@ -549,7 +703,7 @@ async function deliver(action){
         clearTimeout(pollTimer);pollTimer=setTimeout(poll,900);
       }
     }
-    if(!stop&&draftMap.get(target.id)===text)draftMap.delete(target.id);
+    if(!stop&&draftMap.get(chatKey(target))===text)draftMap.delete(chatKey(target));
   }catch(err){
     if(current===target){
       notice(err.message+' Перед повтором перевір чат.');
@@ -614,7 +768,7 @@ async function loadWork(manual=false){
   clearTimeout(workTimer);
   const ticket=++w.ticket;
   try{
-    const res=await api('work',{id:w.id,kind:w.kind,owner:w.owner,limit:w.limit},manual?'':w.version);
+    const res=await api('work',{...chatRef(w),owner:w.owner,limit:w.limit},manual?'':w.version);
     if(w!==work||w.ticket!==ticket)return;
     $('workError').textContent='';
     if(res){
@@ -640,7 +794,7 @@ $('moreCalls').onclick=()=>{work.limit=Math.min(240,work.limit+24);loadWork(true
 $('refreshWork').onclick=()=>{spin('refreshWork');loadWork(true)};
 $('showWork').onclick=()=>{
   if(!current||workPage.open)return;
-  work={id:current.id,kind:current.kind,owner:'',ticket:0,limit:24,expanded:false};
+  work={...chatRef(current),owner:'',ticket:0,limit:24,expanded:false};
   $('workChat').textContent=current.title;
   for(const id of ['agents','commands','agentTotal','agentLive','workFilter'])$(id).replaceChildren();
   $('moreCalls').hidden=true;$('allAgents').hidden=true;
@@ -665,7 +819,7 @@ function poll(){
   runClock();
   if(document.hidden)return;
   if(workPage.open){loadWork();return}
-  if(!$('prefs').open&&!createDialog.open){if(current)sync();else refresh()}
+  if(!$('prefs').open&&!createDialog.open&&!profilePage.open&&!transferPage.open){if(current)sync();else refresh()}
   const fast=current&&(current.status==='busy'||!$('queued').hidden);
   pollTimer=setTimeout(poll,fast?1600:current?(current.status==='busy'?3200:5000):5500);
 }
@@ -674,7 +828,7 @@ prefs();
 history.scrollRestoration='manual';
 history.replaceState({},'','/');
 rowHeight=parseInt(getComputedStyle(root).getPropertyValue('--row'),10);
-refresh(true);pollTimer=setTimeout(poll,6000);
+drawProfiles();loadAccounts().then(()=>refresh(true));pollTimer=setTimeout(poll,6000);
 
 // iOS Safari shrinks the visual viewport while the software keyboard is open.
 if(window.visualViewport&&matchMedia('(pointer:coarse)').matches){

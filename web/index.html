@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>CCX</title>
-<link rel="stylesheet" href="/style.css?v=25c"><link rel="icon" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png"><link rel="manifest" href="/app.webmanifest">
+<link rel="stylesheet" href="/style.css?v=31account1"><link rel="icon" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png"><link rel="manifest" href="/app.webmanifest">
 <script src="/clock.js" defer></script><script src="/windowing.js" defer></script>
-<script src="/content.js?v=25c" defer></script><script src="/app.js?v=25c" defer></script>
+<script src="/content.js?v=31account1" defer></script><script src="/app.js?v=31account1" defer></script>
 </head>
 <body>
 <svg width="0" height="0" aria-hidden="true" class="symbols"><defs>
@@ -35,6 +35,7 @@
 <svg class="brand" viewBox="0 0 62 22" aria-label="CCX" role="img"><path d="M18 1H5v3H2v14h3v3h13v-5H8V6h10zm20 0H25v3h-3v14h3v3h13v-5H28V6h10z"/><path d="M41 1h6v4h3v3h3V5h3V1h6v6h-3v3h-3v2h3v3h3v6h-6v-4h-3v-3h-3v3h-3v4h-6v-6h3v-3h3v-2h-3V7h-3Z" fill-rule="evenodd" fill="var(--accent)"/></svg>
 <span id="online" class="signal">Tailscale</span>
 <div class="grow"></div>
+<button id="profileBtn" aria-haspopup="dialog" aria-label="Профіль Codex"></button>
 <button id="reload" aria-label="Оновити"><svg><use href="#refresh"/></svg></button>
 <button class="options" aria-label="Вигляд"><svg><use href="#settings"/></svg></button>
 </div>
@@ -64,6 +65,7 @@
 <button class="options" aria-label="Вигляд"><svg><use href="#settings"/></svg></button>
 </div>
 <div id="chatTabs"><div id="ocView" hidden aria-label="Відображення OpenCode"><button aria-pressed="true">Усі кроки</button><button aria-pressed="false">Діалог</button></div>
+<button id="switchChat" aria-haspopup="dialog" hidden></button>
 <button id="showWork" aria-haspopup="dialog"><svg><use href="#pulse"/></svg>Субагенти та команди<span id="workerCount" hidden></span></button></div>
 <div id="feed" aria-label="Історія чату"><button id="older">Попередні повідомлення</button><div id="messages"></div><button id="awaiting" hidden>Текст відповіді ще не надійшов.<span>Показати кроки OpenCode →</span></button><div hidden id="thinking" aria-label="Працює"><i></i><i></i><i></i></div></div>
 <div class="bottom"><button id="latest" hidden aria-label="До останнього повідомлення"><svg><use href="#up"/></svg></button>
@@ -93,12 +95,29 @@
 <label for="createKind">Асистент</label>
 <select id="createKind" aria-describedby="createHint"><option value="opencode">OpenCode</option><option value="codex">Codex</option></select>
 <small id="createHint"></small>
+<div id="createAccountRow" hidden><label for="createAccount">Профіль Codex</label><select id="createAccount"></select></div>
 <label for="createFolder">Папка на ПК</label><select id="createFolder" required></select>
 <label for="firstMessage">Перше повідомлення</label>
 <textarea id="firstMessage" maxlength="16000" rows="4" required placeholder="З чого почнемо?"></textarea>
 <div id="createError" role="alert"></div>
 <button type="submit" id="submitCreate" disabled><span id="submitLabel">Створити й надіслати</span><svg><use href="#up"/></svg></button>
 </form>
+</dialog>
+<dialog id="transferPage" aria-labelledby="transferTitle">
+<div class="prefHead"><h2 id="transferTitle">Інший профіль</h2><button id="closeTransfer" aria-label="Закрити"><svg><use href="#x"/></svg></button></div>
+<p id="transferNote">Codex отримає текст останніх повідомлень як контекст нового чату. Файли й команди не копіюються. Оригінал залишиться на місці.</p>
+<label for="transferAccount">Куди скопіювати</label>
+<select id="transferAccount"></select>
+<div id="transferError" role="status"></div>
+<button id="transferSubmit">Створити копію та відкрити</button>
+</dialog>
+<dialog id="profilePage" aria-labelledby="profileTitle">
+<div class="prefHead"><h2 id="profileTitle">Профіль Codex</h2><button type="button" id="closeProfile" aria-label="Закрити"><svg><use href="#x"/></svg></button></div>
+<p id="profileNote">Вибери, які чати Codex бачити на цьому телефоні. Нові чати відкриватимуться у вибраному профілі.</p>
+<div id="profileList" class="profiles"></div>
+<button type="button" id="profileAll" aria-pressed="false">Усі профілі</button>
+<div id="profileMissing" role="status"></div>
+<div id="profileQuota"></div>
 </dialog>
 <dialog id="prefs" aria-labelledby="prefTitle">
 <div class="prefHead"><h2 id="prefTitle">Вигляд</h2><button id="close" aria-label="Закрити"><svg><use href="#x"/></svg></button></div>
